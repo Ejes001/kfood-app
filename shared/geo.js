@@ -7,14 +7,23 @@
 export const ALLOWED_MAPS_HOSTS = new Set([
   'maps.app.goo.gl',
   'goo.gl',
+  'share.google',
   'www.google.com',
   'google.com',
   'maps.google.com',
+  'www.google.co.id',
+  'google.co.id',
+  'maps.google.co.id',
 ]);
 
+const SHORTLINK_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'share.google']);
+const PLACE_HEX_ID_RE = /!1s0x([0-9a-f]{1,16}):0x([0-9a-f]{1,16})/i;
+const EMBED_ENTITY_RE = /\["(0x[0-9a-f]+:0x[0-9a-f]+)",\s*"((?:[^"\\]|\\.)*)",\s*\[(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\],\s*"(\d+)"\]/g;
+
 const MAX_REDIRECTS = 3;
-const MAPS_RESOLVE_TIMEOUT_MS = 5000;
+const MAPS_RESOLVE_TIMEOUT_MS = 10000;
 const MAPS_BODY_MAX_BYTES = 256 * 1024;
+const MAPS_PLACE_CACHE_TTL_MS = 30 * 60 * 1000;
 const OSRM_TIMEOUT_MS = 6000;
 const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_OSRM_STOPS = 60;
@@ -24,6 +33,7 @@ const OSRM_BASE_URL = 'https://router.project-osrm.org';
 const geocodeCache = new Map();
 const routeMatrixCache = new Map();
 const routeGeometryCache = new Map();
+const mapsPlaceCache = new Map();
 
 export class MapsLinkError extends Error {
   constructor(status, message) {
@@ -36,6 +46,7 @@ export function clearGeoCaches() {
   geocodeCache.clear();
   routeMatrixCache.clear();
   routeGeometryCache.clear();
+  mapsPlaceCache.clear();
 }
 
 function setBoundedCache(map, key, value) {
@@ -94,7 +105,7 @@ export function isAllowedMapsUrl(urlObj) {
 function normalizeCandidateUrl(raw) {
   const text = String(raw || '').trim();
   if (!text) return text;
-  if (/^(?:maps\.app\.goo\.gl|goo\.gl\/maps|www\.google\.com\/maps|google\.com\/maps|maps\.google\.com)\b/i.test(text)) {
+  if (/^(?:maps\.app\.goo\.gl|goo\.gl\/maps|share\.google|www\.google\.com\/maps|google\.com\/maps|maps\.google\.com|www\.google\.co\.id\/maps|google\.co\.id\/maps|maps\.google\.co\.id)\b/i.test(text)) {
     return `https://${text}`;
   }
   return text;
@@ -155,29 +166,93 @@ function extractFromUrlString(urlStr, source = 'url') {
   return null;
 }
 
+/**
+ * Ekstraksi cadangan dari HTML halaman tempat yang benar-benar server-rendered.
+ * HANYA membaca URL canonical / og:url resmi Google Maps — TIDAK PERNAH membaca
+ * `center=` pada gambar staticmap (pusat peta bawaan berdasarkan IP server, bukan lokasi tempat).
+ */
 function extractFromHtmlSnippet(html) {
   if (!html) return null;
   const text = String(html);
-
-  const pinMatches = [...text.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)];
-  if (pinMatches.length > 0) {
-    const last = pinMatches[pinMatches.length - 1];
-    const parsed = toCoordResult(last[1], last[2], 'shortlink');
+  const metaMatches = [
+    ...text.matchAll(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/gi),
+    ...text.matchAll(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/gi),
+    ...text.matchAll(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/gi),
+    ...text.matchAll(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:url["']/gi),
+  ];
+  for (const m of metaMatches) {
+    const rawUrl = m[1].replace(/&amp;/g, '&');
+    // Jangan terima viewport /@ saja dari canonical (bisa bukan posisi pin).
+    let hasPin = /!3d-?\d/i.test(rawUrl) || /[?&](?:q|query|destination|ll|center)=-?\d/i.test(rawUrl);
+    if (!hasPin) {
+      try {
+        hasPin = /!3d-?\d/i.test(decodeURIComponent(rawUrl));
+      } catch {
+        // biarkan hasPin apa adanya
+      }
+    }
+    if (!hasPin) continue;
+    const parsed = extractFromUrlString(rawUrl, 'shortlink');
     if (parsed) return parsed;
   }
+  return null;
+}
 
-  const llMatch = text.match(/(?:\bll=|center=)(-?\d+(?:\.\d+)?)(?:,|%2C)(-?\d+(?:\.\d+)?)/i);
-  if (llMatch) {
-    const parsed = toCoordResult(llMatch[1], llMatch[2], 'shortlink');
-    if (parsed) return parsed;
+/**
+ * Mengambil CID numerik Google Maps (1..2^64-1) dari parameter ?cid= atau dari
+ * pasangan hex !1s0x<hi>:0x<lo> pada data URL tempat. Hanya menerima host HTTPS resmi.
+ */
+function extractCidFromUrlString(urlStr) {
+  let urlObj;
+  try {
+    urlObj = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (!isAllowedMapsUrl(urlObj)) return null;
+
+  const cidParam = urlObj.searchParams.get('cid');
+  if (cidParam && /^\d{1,20}$/.test(cidParam)) {
+    try {
+      const cidVal = BigInt(cidParam);
+      if (cidVal > 0n && cidVal <= 18446744073709551615n) return cidVal.toString();
+    } catch {
+      return null;
+    }
   }
 
-  const viewportMatch = text.match(/\/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,|\/|"|'|$)/);
-  if (viewportMatch) {
-    const parsed = toCoordResult(viewportMatch[1], viewportMatch[2], 'shortlink');
+  let href = urlObj.toString();
+  try {
+    href = decodeURIComponent(href);
+  } catch {
+    // gunakan href mentah
+  }
+  const hexMatch = href.match(PLACE_HEX_ID_RE);
+  if (hexMatch) {
+    try {
+      const cidVal = BigInt(`0x${hexMatch[2]}`);
+      if (cidVal > 0n) return cidVal.toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Ekstrak koordinat entitas dari data terstruktur `initEmbed([...])` halaman embed.
+ * Hanya menerima entitas yang CID-nya PERSIS sama dengan CID yang diminta,
+ * sehingga hasil pencarian ganda / default viewport tidak pernah terambil.
+ */
+function extractFromEmbedHtml(html, expectedCid) {
+  if (!html || !String(html).includes('initEmbed')) return null;
+  const text = String(html);
+  EMBED_ENTITY_RE.lastIndex = 0;
+  for (const m of text.matchAll(EMBED_ENTITY_RE)) {
+    if (m[5] !== expectedCid) continue;
+    const parsed = toCoordResult(m[3], m[4], 'place');
     if (parsed) return parsed;
   }
-
   return null;
 }
 
@@ -246,9 +321,191 @@ async function readLimitedText(res, maxBytes = MAPS_BODY_MAX_BYTES) {
   }
 }
 
+async function safeCancelBody(res) {
+  try {
+    if (res?.body && typeof res.body.cancel === 'function') await res.body.cancel();
+  } catch {
+    // abaikan
+  }
+}
+
+/**
+ * Melakukan satu rangkaian fetch HTTPS manual dengan whitelist host ketat di setiap hop.
+ * `inspectUrl(urlStr)` (sinkron, opsional) dapat mengembalikan objek untuk menghentikan
+ * loop lebih awal (mis. { coords } atau { cid }). Mengembalikan { early } atau { response }.
+ */
+async function fetchMapsFlow(startUrl, { fetchImpl, signal }, inspectUrl) {
+  let currentUrl = new URL(startUrl).toString();
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await fetchImpl(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers: {
+        'User-Agent': 'KurirKASFood/1.2 (+https://github.com)',
+        Accept: 'text/html,application/xhtml+xml,*/*',
+      },
+    });
+
+    // Jika mock/redirect otomatis sudah mengisi res.url
+    if (res.url && res.url !== currentUrl) {
+      let autoUrl;
+      try {
+        autoUrl = new URL(res.url);
+      } catch {
+        await safeCancelBody(res);
+        throw new MapsLinkError(400, 'URL Google Maps hasil pengalihan tidak valid.');
+      }
+      if (!isAllowedMapsUrl(autoUrl)) {
+        await safeCancelBody(res);
+        throw new MapsLinkError(
+          400,
+          'Redirect menuju alamat di luar host resmi HTTPS Google Maps dan ditolak demi keamanan.'
+        );
+      }
+      if (typeof inspectUrl === 'function') {
+        const early = inspectUrl(autoUrl.toString());
+        if (early) {
+          await safeCancelBody(res);
+          return { early };
+        }
+      }
+      currentUrl = autoUrl.toString();
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.('location');
+      await safeCancelBody(res);
+      if (!location) {
+        throw new MapsLinkError(422, 'Redirect Google Maps tidak memiliki alamat tujuan.');
+      }
+
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new MapsLinkError(400, 'Alamat redirect Google Maps tidak valid.');
+      }
+
+      if (!isAllowedMapsUrl(nextUrl)) {
+        if (nextUrl.hostname.toLowerCase() === 'consent.google.com') {
+          throw new MapsLinkError(
+            422,
+            'Google menampilkan halaman persetujuan/consent ke server sehingga titik belum dapat dibaca otomatis. Coba lagi sebentar lagi, bagikan lewat Dropped pin, atau salin koordinat angka.'
+          );
+        }
+        throw new MapsLinkError(
+          400,
+          'Redirect menuju alamat di luar host resmi HTTPS Google Maps dan ditolak demi keamanan.'
+        );
+      }
+
+      if (typeof inspectUrl === 'function') {
+        const early = inspectUrl(nextUrl.toString());
+        if (early) return { early };
+      }
+
+      if (hop === MAX_REDIRECTS) {
+        throw new MapsLinkError(422, 'Terlalu banyak pengalihan (maksimal 3 redirect).');
+      }
+
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    if (res.status >= 200 && res.status < 300) {
+      return { response: res, finalUrl: currentUrl };
+    }
+
+    await safeCancelBody(res);
+    throw new MapsLinkError(502, `Google Maps merespons dengan status HTTP ${res.status}.`);
+  }
+
+  throw new MapsLinkError(422, 'Terlalu banyak pengalihan link Google Maps.');
+}
+
+/**
+ * Menyelesaikan CID tempat (angka desimal) menjadi koordinat pin presisi lewat
+ * halaman embed publik Google Maps, dengan verifikasi CID balik yang wajib sama.
+ */
+async function resolveCidViaEmbed(cid, { fetchImpl, signal }) {
+  const cacheKey = `cid:${cid}`;
+  const cached = getFreshCache(mapsPlaceCache, cacheKey, MAPS_PLACE_CACHE_TTL_MS);
+  if (cached) return { ...cached, source: 'place' };
+
+  const embedStart = `https://maps.google.com/maps?cid=${encodeURIComponent(cid)}&output=embed`;
+  const { response } = await fetchMapsFlow(embedStart, { fetchImpl, signal }, null);
+  const html = await readLimitedText(response);
+  const parsed = extractFromEmbedHtml(html, cid);
+  if (!parsed) {
+    throw new MapsLinkError(
+      422,
+      'Koordinat tempat (Place ID) belum dapat dibaca dari Google Maps. Coba bagikan ulang lewat Dropped pin atau salin koordinat angka.'
+    );
+  }
+  setBoundedCache(mapsPlaceCache, cacheKey, parsed);
+  return { ...parsed, source: 'place' };
+}
+
+async function runMapsWithTimeout(fn) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), MAPS_RESOLVE_TIMEOUT_MS);
+  try {
+    return await fn(controller.signal);
+  } catch (err) {
+    if (err instanceof MapsLinkError) throw err;
+    if (err?.name === 'AbortError') {
+      throw new MapsLinkError(
+        504,
+        'Waktu habis saat membaca link Google Maps (timeout 10 detik). Coba lagi atau tempel koordinat angka.'
+      );
+    }
+    throw new MapsLinkError(
+      502,
+      'Gagal membuka link Google Maps. Pastikan internet aktif atau tempel koordinat angka langsung.'
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function inspectPlaceCandidateUrl(candidateUrl) {
+  let host = '';
+  try {
+    host = new URL(candidateUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  let decoded = candidateUrl;
+  try {
+    decoded = decodeURIComponent(candidateUrl);
+  } catch {
+    // gunakan mentah
+  }
+  const hasPrecisePin =
+    /!3d-?\d+(?:\.\d+)?!4d-?\d+(?:\.\d+)?/i.test(decoded) ||
+    /[?&](?:q|query|destination|ll|center)=-?\d/i.test(candidateUrl);
+  if (hasPrecisePin) {
+    const pinCoords = extractFromUrlString(candidateUrl, 'shortlink');
+    if (pinCoords) return { coords: pinCoords };
+  }
+  // Pada URL tempat final (bukan shortener), CID menunjuk entitas pin yang presisi
+  // dan lebih akurat daripada viewport kamera /@... yang bisa bergeser.
+  if (!SHORTLINK_HOSTS.has(host)) {
+    const cid = extractCidFromUrlString(candidateUrl);
+    if (cid) return { cid };
+  }
+  const fromUrl = extractFromUrlString(candidateUrl, 'shortlink');
+  if (fromUrl) return { coords: fromUrl };
+  return null;
+}
+
 /**
  * Mengurai koordinat langsung, URL panjang Google Maps, atau mengikuti redirect
- * link pendek resmi Google Maps (HTTPS only, whitelist host, maks 3 redirect, timeout 5 dtk).
+ * link pendek resmi Google Maps (HTTPS only, whitelist host, maks 3 redirect per tahap,
+ * timeout total 10 detik). Link tempat ber-Place-ID (tanpa !3d!4d) diselesaikan via CID embed
+ * yang terverifikasi, bukan menebak dari pusat peta default.
  */
 export async function resolveGoogleMapsLink(raw, { fetchImpl = fetch } = {}) {
   const input = String(raw || '').trim();
@@ -256,13 +513,11 @@ export async function resolveGoogleMapsLink(raw, { fetchImpl = fetch } = {}) {
     throw new MapsLinkError(400, 'Tempel koordinat atau link Google Maps terlebih dahulu.');
   }
 
-  // 1. Cek lokal tanpa request keluar
-  const local = extractCoordsFromMapsInput(input);
-  if (local) {
-    return local;
-  }
+  // 1. Koordinat langsung (tanpa URL) selalu diselesaikan lokal.
+  const directCoord = extractCoordsFromMapsInput(input);
+  if (directCoord && directCoord.source === 'direct') return directCoord;
 
-  // 2. Pastikan URL valid & berada pada whitelist HTTPS Google Maps
+  // 2. Pastikan URL valid & berada pada whitelist HTTPS Google Maps.
   const normalized = normalizeCandidateUrl(input);
   const urlMatch = normalized.match(/https?:\/\/[^\s"'<>]+/i);
   if (!urlMatch) {
@@ -282,92 +537,63 @@ export async function resolveGoogleMapsLink(raw, { fetchImpl = fetch } = {}) {
   if (!isAllowedMapsUrl(initialUrl)) {
     throw new MapsLinkError(
       400,
-      'Hanya link HTTPS resmi Google Maps (maps.app.goo.gl, goo.gl/maps, google.com/maps) yang diizinkan.'
+      'Hanya link HTTPS resmi Google Maps (maps.app.goo.gl, share.google, google.com/maps) yang diizinkan.'
     );
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), MAPS_RESOLVE_TIMEOUT_MS);
-
+  // 3. Koordinat pin eksplisit di URL (!3d!4d atau ?q= angka) -> langsung lokal tanpa jaringan.
+  const local = extractCoordsFromMapsInput(input);
+  let decodedForCheck = input;
   try {
-    let currentUrl = initialUrl.toString();
-
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const res = await fetchImpl(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'KurirKASFood/1.2 (+https://github.com)',
-          Accept: 'text/html,application/xhtml+xml,*/*',
-        },
-      });
-
-      // Jika mock/redirect otomatis sudah mengisi res.url
-      if (res.url && res.url !== currentUrl) {
-        const fromFinalUrl = extractFromUrlString(res.url, 'shortlink');
-        if (fromFinalUrl) return fromFinalUrl;
-      }
-
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers?.get?.('location');
-        if (!location) {
-          throw new MapsLinkError(422, 'Redirect Google Maps tidak memiliki alamat tujuan.');
-        }
-
-        let nextUrl;
-        try {
-          nextUrl = new URL(location, currentUrl);
-        } catch {
-          throw new MapsLinkError(400, 'Alamat redirect Google Maps tidak valid.');
-        }
-
-        if (!isAllowedMapsUrl(nextUrl)) {
-          throw new MapsLinkError(
-            400,
-            'Redirect menuju alamat di luar host resmi HTTPS Google Maps dan ditolak demi keamanan.'
-          );
-        }
-
-        const fromRedirect = extractFromUrlString(nextUrl.toString(), 'shortlink');
-        if (fromRedirect) {
-          return fromRedirect;
-        }
-
-        if (hop === MAX_REDIRECTS) {
-          throw new MapsLinkError(422, 'Terlalu banyak pengalihan (maksimal 3 redirect).');
-        }
-
-        currentUrl = nextUrl.toString();
-        continue;
-      }
-
-      if (res.status >= 200 && res.status < 300) {
-        const body = await readLimitedText(res);
-        const fromHtml = extractFromHtmlSnippet(body);
-        if (fromHtml) return fromHtml;
-        throw new MapsLinkError(
-          422,
-          'Koordinat tidak ditemukan di dalam link tersebut. Coba bagikan pin lokasi atau salin koordinat dari Google Maps.'
-        );
-      }
-
-      throw new MapsLinkError(502, `Google Maps merespons dengan status HTTP ${res.status}.`);
-    }
-
-    throw new MapsLinkError(422, 'Terlalu banyak pengalihan link Google Maps.');
-  } catch (err) {
-    if (err instanceof MapsLinkError) throw err;
-    if (err?.name === 'AbortError') {
-      throw new MapsLinkError(504, 'Waktu habis saat membaca link pendek Google Maps (timeout 5 detik).');
-    }
-    throw new MapsLinkError(
-      502,
-      'Gagal membuka link pendek Google Maps. Pastikan internet aktif atau tempel koordinat langsung.'
-    );
-  } finally {
-    clearTimeout(timeout);
+    decodedForCheck = decodeURIComponent(input);
+  } catch {
+    // gunakan input mentah
   }
+  const hasInlinePinCoords =
+    /!3d-?\d+(?:\.\d+)?!4d-?\d+(?:\.\d+)?/i.test(decodedForCheck) ||
+    /[?&](?:q|query|destination|ll|center)=-?\d/i.test(input);
+  if (local && hasInlinePinCoords) return local;
+
+  return runMapsWithTimeout(async (signal) => {
+    const fetchOpts = { fetchImpl, signal };
+
+    // URL panjang tempat final yang membawa CID (dan tanpa koordinat pin presisi di teks URL):
+    // langsung selesaikan via CID embed tanpa mengunduh shell HTML besar.
+    if (initialUrl && !SHORTLINK_HOSTS.has(initialUrl.hostname.toLowerCase())) {
+      const initialCid = extractCidFromUrlString(initialUrl.toString());
+      if (initialCid) {
+        try {
+          return await resolveCidViaEmbed(initialCid, fetchOpts);
+        } catch (err) {
+          if (local) return local; // fallback viewport @ bila CID embed gagal
+          throw err;
+        }
+      }
+    }
+
+    if (local) return local;
+
+    const outcome = await fetchMapsFlow(initialUrl.toString(), fetchOpts, inspectPlaceCandidateUrl);
+    if (outcome.early) {
+      if (outcome.early.coords) return outcome.early.coords;
+      if (outcome.early.cid) return await resolveCidViaEmbed(outcome.early.cid, fetchOpts);
+    }
+
+    // Halaman 200 langsung: cek CID di URL final, lalu fallback canonical/og:url saja.
+    const finalUrlStr = outcome.finalUrl || outcome.response?.url || initialUrl.toString();
+    const finalCid = extractCidFromUrlString(finalUrlStr);
+    if (finalCid && !SHORTLINK_HOSTS.has(new URL(finalUrlStr).hostname.toLowerCase())) {
+      return await resolveCidViaEmbed(finalCid, fetchOpts);
+    }
+
+    const body = await readLimitedText(outcome.response);
+    const fromHtml = extractFromHtmlSnippet(body);
+    if (fromHtml) return fromHtml;
+    throw new MapsLinkError(
+      422,
+      'Koordinat tidak ditemukan di dalam link tersebut. Coba bagikan pin lokasi (Dropped pin) atau salin koordinat angka dari Google Maps.'
+    );
+  });
 }
 
 export function haversineKm(lat1, lng1, lat2, lng2) {

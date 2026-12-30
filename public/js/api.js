@@ -167,10 +167,15 @@ async function request(path, options = {}) {
   let response;
   try {
     response = await fetch(url, config);
-  } catch {
-    const err = new Error('Tidak dapat terhubung ke server. Periksa koneksi internet atau jaringan Anda.');
-    err.status = 0;
-    throw err;
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError' || err?.name === 'TimeoutError';
+    const wrapped = new Error(
+      isTimeout
+        ? 'Waktu tunggu habis saat menghubungi server. Periksa koneksi internet lalu coba lagi.'
+        : 'Tidak dapat terhubung ke server. Periksa koneksi internet atau jaringan Anda.'
+    );
+    wrapped.status = 0;
+    throw wrapped;
   }
 
   let data = null;
@@ -254,6 +259,14 @@ export const api = {
   geocode: (query) =>
     request(`/api/geocode?q=${encodeURIComponent(query)}`, { role: 'admin' }),
   parseMapsLink: (input) =>
-    request('/api/parse-maps-link', { method: 'POST', role: 'admin', body: { input } }),
+    request('/api/parse-maps-link', {
+      method: 'POST',
+      role: 'admin',
+      body: { input },
+      signal:
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(20000)
+          : undefined,
+    }),
   getRouteGeometry: () => request('/api/route-geometry', { role: 'courier' }),
 };

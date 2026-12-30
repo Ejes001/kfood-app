@@ -162,3 +162,16 @@ kurir-kas-food/
 - **GitHub Pages**: gratis untuk repo publik.
 - **Cloudflare Workers Free**: 100.000 request/hari. Dengan polling hemat (hanya saat layar terbuka, dan respons `unchanged` yang ringan), 1–5 HP kurir jauh di bawah batas ini.
 - **Cloudflare D1 Free**: 5.000.000 baris baca/hari dan 100.000 baris tulis/hari. Polling tanpa perubahan hanya membaca beberapa baris kecil, dan serangan brute-force yang sedang terkunci tidak menulis ke D1 sama sekali.
+
+## Konteks untuk Sesi AI Baru
+
+Gunakan file dokumentasi berikut agar sesi AI baru tidak perlu membaca riwayat chat lama:
+
+- **`docs/AI_CONTEXT.md`** — baca pertama kali. Berisi ringkasan proyek, perintah penting, arsitektur, aturan keamanan, status, dan keputusan.
+- **`CHANGELOG.md`** — baca 3 entri/section terbaru untuk mengetahui perubahan/status yang sudah tercatat.
+- **`docs/SESSION_HANDOFF_TEMPLATE.md`** — isi di akhir setiap sesi sebagai handoff singkat (tujuan, file berubah, verifikasi, isu terbuka, langkah berikutnya).
+
+Panduan saat memulai sesi AI baru:
+- Minta AI membaca `docs/AI_CONTEXT.md` + bagian terbaru `CHANGELOG.md`, lalu berikan tugas yang spesifik (file/area target dan hasil yang diharapkan).
+- Jangan menyertakan/meminta AI membaca isi rahasia: `.dev.vars`, `data/`, `deploy-info.txt`, `data/online-result.json`, token/PIN/`AUTH_PEPPER`/kredensial.
+- Jangan memasukkan data pelanggan (nama/HP/alamat/status pembayaran) ke chat atau dokumen.

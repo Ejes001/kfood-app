@@ -31,6 +31,15 @@ export function createAdminView({ container, getState, refreshData, showToast, n
   let formBusy = false;
   let parseMapsBusy = false;
   let parseStoreMapsBusy = false;
+  let parseOrderSeq = 0;
+  let parseStoreSeq = 0;
+  let orderMapsFeedback = null;
+  let storeMapsFeedback = null;
+  let storeMapsInputValue = '';
+  let lastAutoParsedOrderMaps = '';
+  let lastAutoParsedStoreMaps = '';
+  let activeOrderParseRaw = '';
+  let activeStoreParseRaw = '';
   let storeBusy = false;
   let pinBusy = false;
   let courierPinBusy = false;
@@ -595,6 +604,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
                       ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-clear-coords">Hapus Titik</button>`
                       : ''}
                   </div>
+                  <p id="order-maps-feedback" class="field-hint" ${orderMapsFeedback ? `style="color: ${feedbackColor(orderMapsFeedback.type)}"` : 'hidden'}>${escapeHtml(orderMapsFeedback?.text || '')}</p>
                 </div>
 
                 <div class="field" style="margin-top:10px;">
@@ -798,11 +808,12 @@ export function createAdminView({ container, getState, refreshData, showToast, n
                     <div class="field">
                       <label for="store-maps-input">Tempel Link / Koordinat Google Maps</label>
                       <div class="input-inline">
-                        <input id="store-maps-input" class="input" type="text" placeholder="maps.app.goo.gl/... atau -6.2615, 106.8142">
+                        <input id="store-maps-input" class="input" type="text" value="${escapeHtml(storeMapsInputValue)}" placeholder="maps.app.goo.gl/... atau -6.2615, 106.8142">
                         <button type="button" class="btn btn-outline" id="btn-parse-store-maps" ${parseStoreMapsBusy ? 'disabled' : ''}>
                           ${parseStoreMapsBusy ? 'Membaca...' : 'Ambil Titik'}
                         </button>
                       </div>
+                      <p id="store-maps-feedback" class="field-hint" ${storeMapsFeedback ? `style="color: ${feedbackColor(storeMapsFeedback.type)}"` : 'hidden'}>${escapeHtml(storeMapsFeedback?.text || '')}</p>
                     </div>
                     <div class="field">
                       <label for="store-address">Alamat Toko (Titik Awal Kurir)</label>
@@ -975,12 +986,20 @@ export function createAdminView({ container, getState, refreshData, showToast, n
     };
   }
 
+  function resetOrderMapsParseState() {
+    parseOrderSeq += 1;
+    parseMapsBusy = false;
+    orderMapsFeedback = null;
+    lastAutoParsedOrderMaps = '';
+  }
+
   function openNewOrderModal() {
     editingId = null;
     formDraft = createEmptyDraft();
     geocodeResults = [];
     orderPickerOpen = false;
     coordAccordionOpen = false;
+    resetOrderMapsParseState();
     orderModalOpen = true;
     render({ forceFull: true });
     setTimeout(() => container.querySelector('#order-name')?.focus(), 40);
@@ -988,6 +1007,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
 
   function closeOrderModal() {
     if (formBusy) return;
+    resetOrderMapsParseState();
     orderModalOpen = false;
     editingId = null;
     geocodeResults = [];
@@ -1032,53 +1052,186 @@ export function createAdminView({ container, getState, refreshData, showToast, n
     geocodeResults = [];
     orderPickerOpen = false;
     coordAccordionOpen = false;
+    resetOrderMapsParseState();
     orderModalOpen = true;
     render({ forceFull: true });
     setTimeout(() => container.querySelector('#order-name')?.focus(), 40);
   }
 
+  function feedbackColor(type) {
+    if (type === 'error') return 'var(--danger)';
+    if (type === 'success') return 'var(--paid-ink)';
+    return 'var(--ink-secondary)';
+  }
+
+  function renderMapsFeedbackEl(elId, feedback) {
+    const el = container.querySelector(`#${elId}`);
+    if (!el) return;
+    if (!feedback || !feedback.text) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = feedback.text;
+    el.style.color = feedbackColor(feedback.type);
+    el.style.fontWeight = feedback.type === 'error' ? '600' : '500';
+  }
+
+  // Update tampilan lokasi tanpa membangun ulang seluruh modal (keyboard/fokus tetap aman).
+  function renderOrderMapsLiveStatus() {
+    const btn = container.querySelector('#btn-parse-order-maps');
+    if (btn) {
+      btn.disabled = parseMapsBusy;
+      btn.textContent = parseMapsBusy ? 'Membaca...' : 'Ambil Titik';
+    }
+    const mapsEl = container.querySelector('#order-maps-input');
+    if (mapsEl && document.activeElement !== mapsEl && mapsEl.value !== (formDraft.maps_input || '')) {
+      mapsEl.value = formDraft.maps_input || '';
+    }
+    const latEl = container.querySelector('#order-lat');
+    const lngEl = container.querySelector('#order-lng');
+    if (latEl) latEl.value = formDraft.lat ?? '';
+    if (lngEl) lngEl.value = formDraft.lng ?? '';
+
+    syncLiveOrderFormMetrics();
+
+    const statusRow = container.querySelector('.coord-status-row');
+    if (statusRow) {
+      const clearBtn = statusRow.querySelector('#btn-clear-coords');
+      if (hasDraftCoords() && !clearBtn) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm btn-ghost';
+        b.id = 'btn-clear-coords';
+        b.textContent = 'Hapus Titik';
+        statusRow.appendChild(b);
+      } else if (!hasDraftCoords() && clearBtn) {
+        clearBtn.remove();
+      }
+    }
+    renderMapsFeedbackEl('order-maps-feedback', orderMapsFeedback);
+  }
+
+  function syncOrderMapToDraft() {
+    if (!orderPickerOpen || !hasDraftCoords()) return;
+    const lat = Number(formDraft.lat);
+    const lng = Number(formDraft.lng);
+    if (orderMap && orderMarker) {
+      orderMarker.setLatLng([lat, lng]);
+      orderMap.setView([lat, lng], Math.max(Number(orderMap.getZoom()) || 15, 16));
+    } else {
+      mountOrderPicker();
+    }
+  }
+
+  function renderStoreMapsLiveStatus() {
+    const btn = container.querySelector('#btn-parse-store-maps');
+    if (btn) {
+      btn.disabled = parseStoreMapsBusy;
+      btn.textContent = parseStoreMapsBusy ? 'Membaca...' : 'Ambil Titik';
+    }
+    const inputEl = container.querySelector('#store-maps-input');
+    if (inputEl && document.activeElement !== inputEl && inputEl.value !== storeMapsInputValue) {
+      inputEl.value = storeMapsInputValue;
+    }
+    renderMapsFeedbackEl('store-maps-feedback', storeMapsFeedback);
+  }
+
+  function syncStoreMapToInputs() {
+    const li = container.querySelector('#store-lat');
+    const lgi = container.querySelector('#store-lng');
+    const lat = Number(String(li?.value || '').trim());
+    const lng = Number(String(lgi?.value || '').trim());
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !li?.value || !lgi?.value) return;
+    if (storePickerOpen && storeMap && storeMarker) {
+      storeMarker.setLatLng([lat, lng]);
+      storeMap.setView([lat, lng], Math.max(Number(storeMap.getZoom()) || 15, 16));
+    } else if (storePickerOpen) {
+      mountStorePicker();
+    }
+  }
+
   async function handleParseOrderMaps(inputText) {
     captureFormDraft();
-    const raw = String(inputText ?? formDraft.maps_input ?? '').trim();
+    const inputEl = container.querySelector('#order-maps-input');
+    const raw = String(inputEl ? inputEl.value : (inputText ?? formDraft.maps_input ?? '')).trim();
     if (!raw) {
+      orderMapsFeedback = { type: 'error', text: 'Tempel link atau koordinat Google Maps terlebih dahulu.' };
+      renderOrderMapsLiveStatus();
       showToast('Tempel link atau koordinat Google Maps terlebih dahulu.', 'error');
       return;
     }
+    // Cegah request dobel untuk input yang sama yang sedang berjalan.
+    if (parseMapsBusy && raw === activeOrderParseRaw) return;
+
+    const seq = ++parseOrderSeq;
+    activeOrderParseRaw = raw;
+    const hadCoordsBefore = hasDraftCoords();
+    formDraft.maps_input = raw;
+    if (inputEl) inputEl.value = raw;
     parseMapsBusy = true;
-    render({ forceFull: true });
+    orderMapsFeedback = { type: 'info', text: 'Membaca koordinat dari Google Maps... mohon tunggu.' };
+    renderOrderMapsLiveStatus();
     try {
       const res = await api.parseMapsLink(raw);
+      if (seq !== parseOrderSeq || !orderModalOpen) return;
       formDraft.maps_input = raw;
       formDraft.lat = Number(res.lat).toFixed(6);
       formDraft.lng = Number(res.lng).toFixed(6);
-      const sourceLabel = res.source === 'shortlink' ? 'link pendek' : res.source === 'direct' ? 'koordinat' : 'link Google Maps';
-      showToast(`Titik ditemukan dari ${sourceLabel}: ${formDraft.lat}, ${formDraft.lng}`, 'paid');
-      if (orderPickerOpen) {
-        mountOrderPicker();
-      }
+      const sourceLabel =
+        res.source === 'shortlink'
+          ? 'link pendek'
+          : res.source === 'direct'
+            ? 'koordinat'
+            : 'tempat Google Maps';
+      orderMapsFeedback = {
+        type: 'success',
+        text: `✓ Titik ditemukan dari ${sourceLabel}: ${formDraft.lat}, ${formDraft.lng}. Cek pin di peta bila perlu.`,
+      };
+      renderOrderMapsLiveStatus();
+      syncOrderMapToDraft();
+      showToast(`Titik ditemukan: ${formDraft.lat}, ${formDraft.lng}`, 'paid');
     } catch (err) {
-      showToast(err.message, 'error');
+      if (seq !== parseOrderSeq || !orderModalOpen) return;
+      const msg = err?.message || 'Gagal membaca titik dari link tersebut.';
+      orderMapsFeedback = {
+        type: 'error',
+        text: hadCoordsBefore
+          ? `${msg} (Titik sebelumnya masih terpasang — periksa dulu sebelum menyimpan.)`
+          : msg,
+      };
+      renderOrderMapsLiveStatus();
+      showToast(msg, 'error');
     } finally {
-      parseMapsBusy = false;
-      render({ forceFull: true });
+      if (seq === parseOrderSeq) {
+        parseMapsBusy = false;
+        activeOrderParseRaw = '';
+        renderOrderMapsLiveStatus();
+      }
     }
   }
 
   async function handleParseStoreMaps(inputText) {
     const inputEl = container.querySelector('#store-maps-input');
-    const raw = String(inputText ?? inputEl?.value ?? '').trim();
+    const raw = String(inputEl ? inputEl.value : (inputText ?? '')).trim();
     if (!raw) {
+      storeMapsFeedback = { type: 'error', text: 'Tempel link atau koordinat Google Maps toko terlebih dahulu.' };
+      renderStoreMapsLiveStatus();
       showToast('Tempel link atau koordinat Google Maps toko terlebih dahulu.', 'error');
       return;
     }
+    if (parseStoreMapsBusy && raw === activeStoreParseRaw) return;
+
+    const seq = ++parseStoreSeq;
+    activeStoreParseRaw = raw;
+    storeMapsInputValue = raw;
     parseStoreMapsBusy = true;
-    const btn = container.querySelector('#btn-parse-store-maps');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Membaca...';
-    }
+    storeMapsFeedback = { type: 'info', text: 'Membaca titik lokasi toko dari Google Maps... mohon tunggu.' };
+    renderStoreMapsLiveStatus();
     try {
       const res = await api.parseMapsLink(raw);
+      if (seq !== parseStoreSeq) return;
       const latStr = Number(res.lat).toFixed(6);
       const lngStr = Number(res.lng).toFixed(6);
       const li = container.querySelector('#store-lat');
@@ -1086,32 +1239,77 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       if (li) li.value = latStr;
       if (lgi) lgi.value = lngStr;
       if (inputEl) inputEl.value = raw;
+      storeMapsFeedback = {
+        type: 'success',
+        text: `✓ Titik toko ditemukan: ${latStr}, ${lngStr}. Klik "Simpan Lokasi Toko" untuk menyimpan.`,
+      };
+      renderStoreMapsLiveStatus();
+      syncStoreMapToInputs();
       showToast(`Titik toko ditemukan: ${latStr}, ${lngStr}. Klik "Simpan Lokasi Toko".`, 'paid');
-      if (storePickerOpen) mountStorePicker();
     } catch (err) {
-      showToast(err.message, 'error');
+      if (seq !== parseStoreSeq) return;
+      const msg = err?.message || 'Gagal membaca titik toko dari link tersebut.';
+      storeMapsFeedback = { type: 'error', text: `${msg} Koordinat toko tidak diubah.` };
+      renderStoreMapsLiveStatus();
+      showToast(msg, 'error');
     } finally {
-      parseStoreMapsBusy = false;
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Ambil Titik';
+      if (seq === parseStoreSeq) {
+        parseStoreMapsBusy = false;
+        activeStoreParseRaw = '';
+        renderStoreMapsLiveStatus();
       }
     }
   }
 
-  // Event Paste: otomatis deteksi & parse link/koordinat Google Maps
+  function looksLikeMapsLinkOrCoord(text) {
+    return (
+      /^(?:https?:\/\/)?(?:maps\.app\.goo\.gl|share\.google|goo\.gl\/maps|(?:www\.)?google\.|maps\.google\.)/i.test(text) ||
+      /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(text)
+    );
+  }
+
+  // Event Paste: otomatis deteksi & parse link/koordinat Google Maps.
+  // Membaca target.value (bukan hanya clipboardData) agar tetap terpicu pada keyboard HP
+  // yang tidak mengisi clipboardData namun tetap memasukkan teks ke input.
   container.addEventListener('paste', (event) => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
+    if (target.id !== 'order-maps-input' && target.id !== 'store-maps-input') return;
+    setTimeout(() => {
+      if (!target.isConnected) return;
+      const pasted = String(target.value || '').trim();
+      if (!pasted) return;
+      if (target.id === 'order-maps-input') {
+        if (pasted !== lastAutoParsedOrderMaps) {
+          lastAutoParsedOrderMaps = pasted;
+          handleParseOrderMaps(pasted);
+        }
+      } else {
+        storeMapsInputValue = pasted;
+        if (pasted !== lastAutoParsedStoreMaps) {
+          lastAutoParsedStoreMaps = pasted;
+          handleParseStoreMaps(pasted);
+        }
+      }
+    }, 30);
+  });
+
+  // Jika user mengetik link lengkap manual lalu berpindah fokus (blur), bantu baca otomatis.
+  container.addEventListener('change', (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
     if (target.id === 'order-maps-input') {
-      const pasted = event.clipboardData?.getData('text') || '';
-      if (pasted.trim()) {
-        setTimeout(() => handleParseOrderMaps(pasted.trim()), 20);
+      const val = String(target.value || '').trim();
+      if (val && val !== lastAutoParsedOrderMaps && looksLikeMapsLinkOrCoord(val)) {
+        lastAutoParsedOrderMaps = val;
+        handleParseOrderMaps(val);
       }
     } else if (target.id === 'store-maps-input') {
-      const pasted = event.clipboardData?.getData('text') || '';
-      if (pasted.trim()) {
-        setTimeout(() => handleParseStoreMaps(pasted.trim()), 20);
+      const val = String(target.value || '').trim();
+      storeMapsInputValue = val;
+      if (val && val !== lastAutoParsedStoreMaps && looksLikeMapsLinkOrCoord(val)) {
+        lastAutoParsedStoreMaps = val;
+        handleParseStoreMaps(val);
       }
     }
   });
@@ -1293,6 +1491,11 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       return;
     }
 
+    if (target.id === 'store-maps-input') {
+      storeMapsInputValue = target.value;
+      return;
+    }
+
     if (orderModalOpen) {
       if (target.dataset?.itemField !== undefined) {
         const idx = Number(target.dataset.itemIdx);
@@ -1313,6 +1516,16 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       if (target.id === 'order-lat' || target.id === 'order-lng' || target.id === 'order-maps-input') {
         captureFormDraft();
         syncLiveOrderFormMetrics();
+        if (
+          (target.id === 'order-lat' || target.id === 'order-lng') &&
+          orderPickerOpen &&
+          orderMap &&
+          orderMarker &&
+          hasDraftCoords()
+        ) {
+          orderMarker.setLatLng(Number(formDraft.lat), Number(formDraft.lng));
+          orderMap.panTo([Number(formDraft.lat), Number(formDraft.lng)]);
+        }
       }
     }
   });
@@ -1460,6 +1673,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
 
     if (event.target.closest('#btn-clear-coords')) {
       captureFormDraft();
+      resetOrderMapsParseState();
       formDraft.lat = '';
       formDraft.lng = '';
       formDraft.maps_input = '';

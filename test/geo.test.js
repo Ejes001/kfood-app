@@ -193,6 +193,220 @@ test('resolveGoogleMapsLink mengikuti redirect resmi, menolak SSRF, dan membatas
   assert.equal(hops, 4); // hop 0, 1, 2, 3 -> ditolak pada batas ke-3
 });
 
+const POI_PLACE_URL =
+  'https://www.google.com/maps/place/Trisna+Food/data=!4m2!3m1!1s0x31d75b63955553cd:0x6d0febf2ebd63d9d!18m1!1e1';
+const POI_CID = '7858759303356104093';
+const POI_EMBED_HTML =
+  '<!DOCTYPE html><html><body><script>function onEmbedLoad() { initEmbed([null,null,null,[[["0x31d75b63955553cd:0x6d0febf2ebd63d9d","Trisna Food, Jl. Jenderal Ahmad Yani",[1.0117761,103.387985],"7858759303356104093"]]]]); }</script></body></html>';
+const GENERIC_SHELL_HTML =
+  '<html><head><title>Google Maps</title>' +
+  '<meta property="og:image" content="https://maps.googleapis.com/maps/api/staticmap?center=1.0027008%2C103.399424&amp;zoom=12">' +
+  '</head><body>APP_INITIALIZATION_STATE=[[[103.399424,1.0027008,10]]]</body></html>';
+
+test('resolveGoogleMapsLink menyelesaikan link tempat (Place ID tanpa !3d!4d) lewat CID embed yang cocok, bukan staticmap center', async () => {
+  clearGeoCaches();
+  const fetchedUrls = [];
+
+  const fetchImpl = async (url) => {
+    fetchedUrls.push(String(url));
+    if (String(url).startsWith('https://maps.app.goo.gl/')) {
+      return { status: 302, headers: new Headers({ location: POI_PLACE_URL }) };
+    }
+    if (String(url) === `https://maps.google.com/maps?cid=${POI_CID}&output=embed`) {
+      // Simulasi perilaku Google yang melempar ke /maps/embed?origin=mfe&pb=...
+      return {
+        status: 302,
+        headers: new Headers({ location: 'https://www.google.com/maps/embed?origin=mfe&pb=!1m3' }),
+      };
+    }
+    if (String(url).startsWith('https://www.google.com/maps/embed?')) {
+      return {
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => POI_EMBED_HTML,
+      };
+    }
+    // Bila kode salah mengunduh halaman place HTML, berikan shell dengan center palsu.
+    return {
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () => GENERIC_SHELL_HTML,
+    };
+  };
+
+  const viaShortlink = await resolveGoogleMapsLink('https://maps.app.goo.gl/9JxodUk277UvRk4B9', { fetchImpl });
+  assert.deepEqual(viaShortlink, { lat: 1.011776, lng: 103.387985, source: 'place' });
+  assert.notEqual(`${viaShortlink.lat},${viaShortlink.lng}`, '1.002701,103.399424');
+  // Tidak pernah mengunduh shell HTML halaman place yang berat.
+  assert.equal(fetchedUrls.includes(POI_PLACE_URL), false);
+
+  // URL panjang place dengan !1s juga langsung lewat CID embed.
+  const viaLongUrl = await resolveGoogleMapsLink(POI_PLACE_URL, { fetchImpl });
+  assert.deepEqual(viaLongUrl, { lat: 1.011776, lng: 103.387985, source: 'place' });
+
+  // Param ?cid= langsung juga didukung.
+  const viaCidParam = await resolveGoogleMapsLink(`https://maps.google.com/maps?cid=${POI_CID}`, { fetchImpl });
+  assert.deepEqual(viaCidParam, { lat: 1.011776, lng: 103.387985, source: 'place' });
+});
+
+test('resolveGoogleMapsLink memilih CID presisi di atas viewport @ dan menolak CID embed yang tidak cocok', async () => {
+  clearGeoCaches();
+  // URL dengan viewport @ yang bergeser + !1s0x CID -> harus memakai CID, bukan viewport @.
+  const urlWithShiftedViewport =
+    'https://www.google.com/maps/place/Trisna+Food/@1.0027008,103.399424,13z/data=!4m2!3m1!1s0x31d75b63955553cd:0x6d0febf2ebd63d9d';
+  const result = await resolveGoogleMapsLink(urlWithShiftedViewport, {
+    fetchImpl: async (url) => {
+      assert.equal(String(url), `https://maps.google.com/maps?cid=${POI_CID}&output=embed`);
+      return {
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => POI_EMBED_HTML,
+      };
+    },
+  });
+  assert.deepEqual(result, { lat: 1.011776, lng: 103.387985, source: 'place' });
+
+  // Bila halaman embed hanya memuat entitas dengan CID lain (hasil pencarian lain), wajib gagal jujur.
+  clearGeoCaches();
+  const wrongCidHtml =
+    '<script>initEmbed([["0x31d75b63955553cd:0xdeadbeef","Tempat Lain",[1.0027008,103.399424],"123456789"]]);</script>';
+  await assert.rejects(
+    () =>
+      resolveGoogleMapsLink(POI_PLACE_URL, {
+        fetchImpl: async () => ({
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => wrongCidHtml,
+        }),
+      }),
+    (err) => {
+      assert.equal(err.status, 422);
+      return true;
+    }
+  );
+});
+
+test('resolveGoogleMapsLink membaca redirect dropped pin (!3d!4d) tanpa request HTML/embed tambahan', async () => {
+  clearGeoCaches();
+  let fetchCount = 0;
+  const fetchImpl = async () => {
+    fetchCount += 1;
+    return {
+      status: 302,
+      headers: new Headers({
+        location:
+          'https://www.google.com/maps/place/296Q%2BP55/data=!4m6!3m5!1s0x31d75b63:0x123!7e2!8m2!3d1.0117467!4d103.387973!16s',
+      }),
+    };
+  };
+  const res = await resolveGoogleMapsLink('https://maps.app.goo.gl/7ZDdKxKaoDwNk3J5A', { fetchImpl });
+  assert.deepEqual(res, { lat: 1.011747, lng: 103.387973, source: 'shortlink' });
+  assert.equal(fetchCount, 1);
+
+  // URL panjang yang sudah mengandung !3d!4d tidak memanggil jaringan sama sekali.
+  const localUrl = await resolveGoogleMapsLink(
+    'https://www.google.com/maps/place/X/data=!3d-6.2615!4d106.8142',
+    {
+      fetchImpl: async () => {
+        throw new Error('Tidak boleh fetch untuk URL ber-!3d!4d');
+      },
+    }
+  );
+  assert.deepEqual(localUrl, { lat: -6.2615, lng: 106.8142, source: 'url' });
+});
+
+test('resolveGoogleMapsLink mendukung share.google & google.co.id, menolak consent/google palsu/HTTP, dan tidak membaca center staticmap', async () => {
+  clearGeoCaches();
+  // share.google pendek
+  const shareRes = await resolveGoogleMapsLink('https://share.google/AbCdEf', {
+    fetchImpl: async (url) => {
+      assert.equal(String(url), 'https://share.google/AbCdEf');
+      return {
+        status: 302,
+        headers: new Headers({
+          location: 'https://www.google.com/maps/place/Kafe/@-6.2,106.8,17z/data=!3d-6.2615!4d106.8142',
+        }),
+      };
+    },
+  });
+  assert.deepEqual(shareRes, { lat: -6.2615, lng: 106.8142, source: 'shortlink' });
+
+  // share.google tanpa skema https:// dinormalisasi otomatis
+  const shareNoScheme = await resolveGoogleMapsLink('share.google/AbCdEf', {
+    fetchImpl: async (url) => {
+      assert.equal(String(url), 'https://share.google/AbCdEf');
+      return {
+        status: 302,
+        headers: new Headers({ location: 'https://www.google.com/maps?q=-6.2615,106.8142' }),
+      };
+    },
+  });
+  assert.equal(shareNoScheme.lat, -6.2615);
+
+  // google.co.id / www.google.co.id diizinkan
+  const coIdLocal = await resolveGoogleMapsLink('https://www.google.co.id/maps?q=-6.2615,106.8142', {
+    fetchImpl: async () => {
+      throw new Error('Tidak perlu fetch');
+    },
+  });
+  assert.equal(coIdLocal.lat, -6.2615);
+
+  // HTTP share.google tetap ditolak (HTTPS only)
+  await assert.rejects(() => resolveGoogleMapsLink('http://share.google/AbCdEf'), /HTTPS|resmi/i);
+
+  // Redirect ke consent.google.com ditolak dengan pesan ramah dan tidak pernah di-fetch.
+  let consentFetched = false;
+  await assert.rejects(
+    () =>
+      resolveGoogleMapsLink('https://maps.app.goo.gl/consentCase', {
+        fetchImpl: async (url) => {
+          if (String(url).includes('consent.google.com')) {
+            consentFetched = true;
+            return { status: 200, text: async () => '' };
+          }
+          return {
+            status: 302,
+            headers: new Headers({ location: 'https://consent.google.com/m?continue=https://www.google.com/maps' }),
+          };
+        },
+      }),
+    (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /consent|persetujuan/i);
+      return true;
+    }
+  );
+  assert.equal(consentFetched, false);
+
+  // Shell HTML generik dengan staticmap center=1.0027008,103.399424 TIDAK boleh menghasilkan titik salah.
+  clearGeoCaches();
+  await assert.rejects(
+    () =>
+      resolveGoogleMapsLink('https://maps.app.goo.gl/noCoordsShell', {
+        fetchImpl: async () => ({
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => GENERIC_SHELL_HTML,
+        }),
+      }),
+    (err) => {
+      assert.equal(err.status, 422);
+      return true;
+    }
+  );
+
+  // Fallback canonical hanya diterima bila canonical benar-benar memuat pin presisi !3d!4d.
+  const fromCanonical = await resolveGoogleMapsLink('https://maps.app.goo.gl/canonicalOk', {
+    fetchImpl: async () => ({
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () =>
+        '<link rel="canonical" href="https://www.google.com/maps/place/Monas/@-6.175,106.827,17z/data=!3d-6.17539!4d106.82715">',
+    }),
+  });
+  assert.deepEqual(fromCanonical, { lat: -6.17539, lng: 106.82715, source: 'shortlink' });
+});
+
 test('buildRoutedOrdersAsync memakai matriks jarak jalan OSRM, eta_min durasi, dan cache 15 menit', async () => {
   clearGeoCaches();
   const origin = { lat: -6.2000, lng: 106.8000 };
