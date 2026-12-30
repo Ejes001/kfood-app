@@ -1,0 +1,19 @@
+{
+  "name": "Kurir KAS Food",
+  "short_name": "KAS Food",
+  "description": "Aplikasi web terpadu Admin Toko & Kurir KAS Food dengan rute teroptimasi dan perlindungan PIN.",
+  "start_url": "./#kurir",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F7F6F3",
+  "theme_color": "#0F766E",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

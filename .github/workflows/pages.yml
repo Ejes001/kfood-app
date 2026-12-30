@@ -1,0 +1,49 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Write API_BASE_URL from repository variable
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        shell: bash
+        run: |
+          if [ -n "$API_BASE_URL" ]; then
+            if [[ ! "$API_BASE_URL" =~ ^https://[a-zA-Z0-9.-]+(/[a-zA-Z0-9./-]*)?$ ]]; then
+              echo "::error::Format vars.API_BASE_URL tidak valid (harus diawali https:// tanpa tanda kutip)."
+              exit 1
+            fi
+            printf "// Dibuat otomatis oleh GitHub Actions dari repository variable API_BASE_URL.\nexport const API_BASE_URL = '%s';\n" "${API_BASE_URL%/}" > public/js/config.js
+          fi
+
+      - name: Upload Pages artifact (public/)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

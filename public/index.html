@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://*.tile.openstreetmap.org; connect-src 'self' https://*.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0F766E">
+  <meta name="description" content="Kurir KAS Food — Aplikasi web terpadu Admin Toko dan Kurir dengan rute teroptimasi, PIN terpisah, dan perlindungan data pelanggan.">
+  <title>Kurir KAS Food</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./vendor/fonts/fonts.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <img src="./icon.svg" alt="Logo Kurir KAS Food" class="brand-logo" width="36" height="36">
+        <div class="brand-text">
+          <h1 class="brand-title">Kurir KAS Food</h1>
+          <p class="brand-subtitle" id="header-store-name">KAS Food</p>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Menu utama">
+        <button type="button" class="nav-pill active" data-tab="kurir" id="nav-kurir-desktop">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18.5" cy="17.5" r="3.5"/>
+            <circle cx="5.5" cy="17.5" r="3.5"/>
+            <circle cx="15" cy="5" r="1"/>
+            <path d="M12 17.5V14l-3-3 4-3 2 3h2"/>
+          </svg>
+          <span>Kurir</span>
+        </button>
+        <button type="button" class="nav-pill" data-tab="admin" id="nav-admin-desktop">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9l2-5h14l2 5"/>
+            <path d="M3 9v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/>
+            <path d="M9 21V13h6v8"/>
+            <path d="M3 9h18"/>
+          </svg>
+          <span>Admin Toko</span>
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="sound-toggle-btn active"
+          id="sound-toggle-btn"
+          aria-pressed="true"
+          aria-label="Aktifkan atau matikan suara notifikasi"
+          title="Suara notifikasi aktif (klik untuk matikan)"
+        >
+          <svg class="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg class="icon-sound-off hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+          <span class="sound-toggle-label" id="sound-toggle-label">Suara</span>
+        </button>
+
+        <div class="sync-indicator" id="sync-indicator" role="status" aria-live="polite">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span class="sync-label" id="sync-label">Terkunci</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="sound-unlock-banner hidden" id="sound-unlock-banner" role="region" aria-label="Aktivasi suara notifikasi">
+    <div class="sound-unlock-inner">
+      <span>Ketuk layar atau ikon speaker agar suara notifikasi aktif</span>
+      <button type="button" class="btn btn-sm btn-primary" id="sound-unlock-btn">Aktifkan &amp; Tes Suara</button>
+    </div>
+  </div>
+
+  <main class="app-main">
+    <section id="view-kurir" class="view-section" aria-label="Menu Kurir"></section>
+    <section id="view-admin" class="view-section hidden" aria-label="Menu Admin Toko"></section>
+  </main>
+
+  <nav class="mobile-bottom-nav" aria-label="Navigasi seluler">
+    <button type="button" class="bottom-nav-btn active" data-tab="kurir" id="nav-kurir-mobile">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="18.5" cy="17.5" r="3.5"/>
+        <circle cx="5.5" cy="17.5" r="3.5"/>
+        <circle cx="15" cy="5" r="1"/>
+        <path d="M12 17.5V14l-3-3 4-3 2 3h2"/>
+      </svg>
+      <span>Kurir</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-tab="admin" id="nav-admin-mobile">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 9l2-5h14l2 5"/>
+        <path d="M3 9v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/>
+        <path d="M9 21V13h6v8"/>
+        <path d="M3 9h18"/>
+      </svg>
+      <span>Admin Toko</span>
+    </button>
+  </nav>
+
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

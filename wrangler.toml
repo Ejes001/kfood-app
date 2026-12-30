@@ -1,0 +1,21 @@
+name = "kas-food-api"
+account_id = "ad537868907218a34e2fa402ec825cde"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Origin frontend GitHub Pages yang boleh mengakses API (tanpa path /repo).
+ALLOWED_ORIGINS = "https://ejes001.github.io"
+# URL lengkap aplikasi untuk ditampilkan di panel Admin -> Akses HP Kurir.
+PUBLIC_APP_URL = "https://ejes001.github.io/kfood-app/"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kasfood-db"
+database_id = "8f1dae22-fbbd-4e85-9b89-07c3f5ad00a1"
+migrations_dir = "migrations"
+
+[observability]
+enabled = true

@@ -1,0 +1,13 @@
+# Contoh file .dev.vars untuk pengujian Worker secara LOKAL (wrangler dev).
+# Salin menjadi .dev.vars — JANGAN pernah commit .dev.vars asli ke GitHub.
+
+# Pepper minimal 32 karakter (gunakan string acak yang panjang).
+AUTH_PEPPER="ganti-dengan-rahasia-acak-minimal-32-karakter-1234567890"
+
+# PIN awal lokal minimal 6 digit.
+ADMIN_PIN="123456"
+COURIER_PIN="654321"
+
+# Origin frontend yang diizinkan saat uji lokal (pisahkan dengan koma jika lebih dari satu).
+ALLOWED_ORIGINS="http://localhost:3000,http://127.0.0.1:3000,http://localhost:8787,http://127.0.0.1:8787"
+PUBLIC_APP_URL="http://localhost:3000"

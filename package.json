@@ -1,0 +1,21 @@
+{
+  "name": "kurir-kas-food",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Aplikasi web terpadu Admin Toko & Kurir untuk KAS Food (GitHub Pages + Cloudflare Workers/D1 atau lokal Node.js) dengan PIN terpisah dan perlindungan data pelanggan.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js",
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy",
+    "setup:online": "node scripts/setup-online.mjs",
+    "deploy:online": "node scripts/setup-online.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}
