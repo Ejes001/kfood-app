@@ -1,9 +1,15 @@
 import { api, tokenStore } from './api.js';
+import { deviceAssist } from './device-assist.js';
+import { createCourierLiveTracker } from './courier-live.js';
 import { loadLeaflet } from './map-loader.js';
+import { pendingCompleteQueue } from './offline-queue.js';
 import {
   buildMapsUrl,
   buildMultiStopMapsUrl,
+  buildNextStopMapsUrl,
+  buildTelephoneUrl,
   buildWhatsAppUrl,
+  WA_TEMPLATES,
   escapeHtml,
   formatKm,
   formatRupiah,
@@ -18,7 +24,23 @@ export function createCourierView({
   showToast,
   notifier,
   onAuthChange,
+  queue = pendingCompleteQueue,
+  assist = deviceAssist,
+  liveTracker = null,
 }) {
+  const tracker = liveTracker || createCourierLiveTracker({
+    send: (payload) => api.updateCourierLocation(payload),
+    clearRemote: () => api.clearCourierLocation().catch(() => {}),
+    isActive: () =>
+      courierAuth.authenticated &&
+      isContainerVisible() &&
+      subTab === 'active' &&
+      (getState().active || []).length > 0,
+    onStatusChange: () => {
+      const btn = container.querySelector?.('#courier-live-toggle');
+      if (btn) btn.textContent = liveToggleLabel();
+    },
+  });
   let subTab = 'active'; // 'active' | 'completed'
   let mapOpen = false;
   let confirmingId = null;
@@ -26,6 +48,9 @@ export function createCourierView({
   let leafletMap = null;
   let leafletLayerGroup = null;
   let mapError = '';
+  let flushInFlight = false;
+  let highlightedStopId = null;
+  let openTemplatesFor = null;
   // Cache geometri rute di klien per urutan koordinat titik aktif
   let geometryCacheKey = '';
   let cachedRouteGeometry = null;
@@ -38,6 +63,79 @@ export function createCourierView({
 
   function isContainerVisible() {
     return !container.classList.contains('hidden');
+  }
+
+  function getRoutedActiveOrders() {
+    return (getState().active || [])
+      .filter((o) => hasCoords(o) && o.route_order !== null)
+      .sort((a, b) => Number(a.route_order) - Number(b.route_order));
+  }
+
+  function findNextStop(order) {
+    if (!order || order.route_order === null || !hasCoords(order)) return null;
+    return getRoutedActiveOrders().find((o) => Number(o.route_order) > Number(order.route_order)) || null;
+  }
+
+  function shouldKeepScreenAwake() {
+    return isContainerVisible() && subTab === 'active' && courierAuth.authenticated &&
+      (getState().active || []).length > 0;
+  }
+
+  function liveToggleLabel() {
+    if (tracker.getStatus() === 'denied') return 'Izin Lokasi Ditolak';
+    return `Posisi Live: ${tracker.isEnabled() ? 'Aktif' : 'Mati'}`;
+  }
+
+  function isRetryableDeliveryError(err) {
+    const status = Number(err?.status);
+    return status === 0 || status === 429 || status >= 500;
+  }
+
+  async function flushPendingCompletions() {
+    if (flushInFlight || !courierAuth.authenticated) return 0;
+    const items = queue.list();
+    if (items.length === 0) return 0;
+
+    flushInFlight = true;
+    if (isContainerVisible()) render();
+    let done = 0;
+    try {
+      for (const item of items) {
+        if (!courierAuth.authenticated) break;
+        try {
+          const res = await api.completeOrder(item.id);
+          queue.remove(item.id);
+          done += 1;
+          if (!res.already_completed && res.order) {
+            notifier?.notifyOrderCompleted(res.order, { role: 'kurir' });
+          }
+        } catch (err) {
+          if (err.status === 401) {
+            lockSession('Sesi Kurir berakhir atau PIN diganti. Masuk kembali untuk mengirim ulang antrean.');
+            onAuthChange?.();
+            break;
+          }
+          if (isRetryableDeliveryError(err)) {
+            queue.update(item.id, {
+              attempts: Number(item.attempts || 0) + 1,
+              lastError: err.message || 'Jaringan terputus',
+            });
+            break;
+          }
+          // Error permanen (mis. pesanan sudah dihapus Admin): lepas agar antrean tidak menggantung.
+          queue.remove(item.id);
+          showToast(`Antrean ${item.order_code || `#${item.id}`} dilepas: ${err.message}`, 'error');
+        }
+      }
+      if (done > 0) {
+        showToast(`${done} pesanan dari antrean berhasil dicatat di server.`, 'paid');
+        await refreshData();
+      }
+    } finally {
+      flushInFlight = false;
+      if (isContainerVisible()) render();
+    }
+    return done;
   }
 
   function resetMapCache() {
@@ -238,10 +336,18 @@ export function createCourierView({
     if (pinInput && hadFocus) pinInput.focus({ preventScroll: true });
   }
 
-  function renderOrderCard(order, { isCompleted = false, flashId = null } = {}) {
+  function renderOrderCard(order, { isCompleted = false, flashId = null, isPending = false } = {}) {
     const isPaid = order.payment_status === 'LUNAS';
     const mapsUrl = buildMapsUrl(order);
-    const waUrl = buildWhatsAppUrl(order.customer_phone, order.customer_name, order.order_code);
+    const telUrl = !isCompleted ? buildTelephoneUrl(order.customer_phone) : null;
+    const waLinks = !isCompleted
+      ? WA_TEMPLATES.map((t) => ({
+          ...t,
+          url: buildWhatsAppUrl(order.customer_phone, order.customer_name, order.order_code, t.id, order),
+        })).filter((t) => t.url)
+      : [];
+    const nextStop = !isCompleted ? findNextStop(order) : null;
+    const nextUrl = nextStop ? buildNextStopMapsUrl(nextStop) : null;
     const isConfirming = confirmingId === order.id;
     const isBusy = busyId === order.id;
     const flashClass = flashId === order.id ? 'live-flash' : '';
@@ -297,10 +403,25 @@ export function createCourierView({
       } else {
         actionArea = `
           ${mapsUrl ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Buka Maps</a>` : ''}
-          ${waUrl ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer">Chat WA</a>` : ''}
+          ${nextUrl
+            ? `<a class="btn btn-sm btn-outline next-stop-link" href="${escapeHtml(nextUrl)}" target="_blank" rel="noopener noreferrer"
+                 data-action="next-stop" data-next-id="${nextStop.id}"
+                 title="Arah dari posisi HP ke stop #${escapeHtml(nextStop.route_order)}">Lanjut ke #${escapeHtml(nextStop.route_order)}</a>`
+            : ''}
+          ${waLinks[0] ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(waLinks[0].url)}" target="_blank" rel="noopener noreferrer">Chat WA</a>` : ''}
+          ${telUrl ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(telUrl)}">Telepon</a>` : ''}
+          ${isPending ? `<span class="pending-card-badge" title="Menunggu sinyal untuk terkirim ke server">Menunggu sinkron</span>` : ''}
           <button type="button" class="btn btn-primary btn-complete" data-action="ask-complete" data-id="${order.id}">
             Selesai Diantar
           </button>
+          ${waLinks.length > 0
+            ? `<details class="contact-templates" data-id="${order.id}" ${openTemplatesFor === order.id ? 'open' : ''}>
+                <summary>Template WA Cepat</summary>
+                <div class="contact-template-list">
+                  ${waLinks.map((t) => `<a class="btn btn-sm btn-outline" href="${escapeHtml(t.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(t.label)}</a>`).join('')}
+                </div>
+              </details>`
+            : ''}
         `;
       }
     } else {
@@ -349,15 +470,21 @@ export function createCourierView({
 
   function render({ flashId = null } = {}) {
     if (!courierAuth.loaded) {
+      assist.syncWakeLock(false);
+      tracker.stop();
       container.innerHTML = `<div class="empty-state"><p>Memeriksa sesi Kurir...</p></div>`;
       checkCourierAuth();
       return;
     }
     if (!courierAuth.authenticated) {
+      assist.syncWakeLock(false);
+      tracker.stop();
       renderAuthGate();
       return;
     }
 
+    const activeFlashId = flashId || highlightedStopId;
+    highlightedStopId = null;
     const state = getState();
     const {
       store,
@@ -377,15 +504,53 @@ export function createCourierView({
       destroyMap();
     }
 
+    const pendingItems = subTab === 'active' ? queue.list() : [];
+    const pendingIds = new Set(pendingItems.map((item) => Number(item.id)));
+    const pendingBannerHtml = pendingItems.length > 0
+      ? `<div class="pending-queue-banner ${flushInFlight ? 'is-syncing' : ''}" id="pending-queue-banner" role="status">
+          <span>${pendingItems.length} pesanan menunggu terkirim${flushInFlight ? ' · sedang mengirim ulang...' : ' · otomatis saat sinyal kembali'}</span>
+          <div class="pending-queue-actions">
+            <button type="button" class="btn btn-sm btn-outline" data-action="retry-pending" ${flushInFlight ? 'disabled' : ''}>
+              ${flushInFlight ? 'Mengirim...' : 'Coba Kirim Ulang'}
+            </button>
+          </div>
+        </div>`
+      : '';
+
+    const wakeLockEnabled = assist.isEnabled();
+    const liveEnabled = tracker.isEnabled();
+    const liveDenied = tracker.getStatus() === 'denied';
     const sessionBarHtml = `
       <div class="courier-session-bar">
-        <span class="field-hint" style="margin:0;">Sesi Kurir aktif · Pesanan tersinkron otomatis</span>
-        <button type="button" class="btn btn-sm btn-outline" id="courier-logout-btn">Kunci / Keluar</button>
+        <span class="field-hint" style="margin:0;">Sesi Kurir aktif · Posisi live hanya terlihat Admin Toko</span>
+        <div class="courier-session-actions">
+          ${tracker.isSupported()
+            ? `<button type="button" class="btn btn-sm btn-outline wake-lock-btn ${liveEnabled && !liveDenied ? 'active' : ''}"
+                 id="courier-live-toggle" data-action="toggle-live"
+                 aria-pressed="${liveEnabled && !liveDenied}"
+                 ${liveDenied ? 'disabled' : ''}
+                 title="Bagikan posisi Kurir secara live ke peta Admin saat tab aktif">
+                 ${escapeHtml(liveToggleLabel())}
+               </button>`
+            : ''}
+          ${assist.isSupported()
+            ? `<button type="button" class="btn btn-sm btn-outline wake-lock-btn ${wakeLockEnabled ? 'active' : ''}"
+                 data-action="toggle-wake-lock" aria-pressed="${wakeLockEnabled}"
+                 title="Menjaga layar tetap menyala saat ada antrean pengantaran">
+                 Layar Menyala: ${wakeLockEnabled ? 'Aktif' : 'Mati'}
+               </button>`
+            : ''}
+          <button type="button" class="btn btn-sm btn-outline" id="courier-logout-btn">Kunci / Keluar</button>
+        </div>
       </div>
     `;
 
+    assist.syncWakeLock(shouldKeepScreenAwake());
+    tracker.sync();
+
     const activeHtml = `
       ${sessionBarHtml}
+      ${pendingBannerHtml}
       <div class="stats-grid cols-3">
         <div class="stat-tile">
           <div class="stat-label">Sisa Antar</div>
@@ -449,7 +614,11 @@ export function createCourierView({
 
       <div class="courier-list">
         ${list.length > 0
-          ? list.map((order) => renderOrderCard(order, { isCompleted: subTab === 'completed', flashId })).join('')
+          ? list.map((order) => renderOrderCard(order, {
+              isCompleted: subTab === 'completed',
+              flashId: activeFlashId,
+              isPending: pendingIds.has(order.id),
+            })).join('')
           : `<div class="empty-state">
               <h3>${subTab === 'active' ? 'Semua pesanan sudah diantar' : 'Belum ada pengantaran selesai'}</h3>
               <p>${subTab === 'active'
@@ -538,10 +707,24 @@ export function createCourierView({
     }
   });
 
+  // `toggle` tidak bubble; capture dipakai agar status buka/tutup template WA
+  // tidak hilang saat ada sinkronisasi yang memicu re-render.
+  container.addEventListener('toggle', (event) => {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.classList.contains('contact-templates')) return;
+    const id = Number(details.dataset.id);
+    if (details.open) {
+      openTemplatesFor = id;
+    } else if (openTemplatesFor === id) {
+      openTemplatesFor = null;
+    }
+  }, true);
+
   container.addEventListener('click', async (event) => {
     if (event.target.closest('#courier-logout-btn')) {
       busyId = null;
       confirmingId = null;
+      assist.syncWakeLock(false);
       try {
         await api.logout('courier');
       } catch {
@@ -552,6 +735,9 @@ export function createCourierView({
       mapOpen = false;
       destroyMap();
       resetMapCache();
+      tracker.stop();
+      tracker.resetSentState();
+      api.clearCourierLocation().catch(() => {});
       render();
       showToast('Menu Kurir dikunci. Data pelanggan disembunyikan.');
       onAuthChange?.({ loggedOut: true, role: 'courier' });
@@ -583,6 +769,45 @@ export function createCourierView({
     if (!actionBtn) return;
 
     const action = actionBtn.dataset.action;
+
+    if (action === 'toggle-live') {
+      const next = tracker.setEnabled(!tracker.isEnabled());
+      render();
+      showToast(next
+        ? 'Posisi live aktif; hanya terlihat di peta Admin saat tab Kurir terbuka.'
+        : 'Posisi live dimatikan dan titik terakhir dihapus dari peta Admin.');
+      return;
+    }
+
+    if (action === 'toggle-wake-lock') {
+      const next = !assist.isEnabled();
+      assist.setWakeLockEnabled(next);
+      assist.syncWakeLock(shouldKeepScreenAwake());
+      render();
+      showToast(next ? 'Layar tetap menyala saat tab Kurir aktif.' : 'Layar tetap menyala dimatikan.');
+      return;
+    }
+
+    if (action === 'retry-pending') {
+      void flushPendingCompletions();
+      return;
+    }
+
+    if (action === 'next-stop') {
+      const nextId = Number(actionBtn.dataset.nextId);
+      const nextOrder = (getState().active || []).find((o) => o.id === nextId);
+      if (nextOrder) {
+        highlightedStopId = nextId;
+        assist.vibrate([40]);
+        render();
+        requestAnimationFrame(() => {
+          container.querySelector(`[data-order-id="${nextId}"]`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        });
+      }
+      // Tidak memanggil preventDefault: tautan Google Maps tetap dibuka di tab baru.
+      return;
+    }
+
     const orderId = Number(actionBtn.dataset.id);
     if (!orderId) return;
 
@@ -603,6 +828,7 @@ export function createCourierView({
       render();
       try {
         const res = await api.completeOrder(orderId);
+        queue.remove(orderId);
         confirmingId = null;
         if (!res.already_completed && res.order) {
           notifier?.notifyOrderCompleted(res.order, { role: 'kurir' });
@@ -618,6 +844,17 @@ export function createCourierView({
         if (err.status === 401) {
           lockSession('Sesi Kurir berakhir atau PIN diganti. Silakan masuk kembali.');
           onAuthChange?.();
+          return;
+        }
+        if (isRetryableDeliveryError(err)) {
+          confirmingId = null;
+          const code = (getState().active || []).find((o) => o.id === orderId)?.order_code || '';
+          queue.add({ id: orderId, order_code: code });
+          queue.update(orderId, { attempts: 1, lastError: err.message || 'Jaringan terputus' });
+          showToast(
+            `Sinyal terputus. ${code ? `${code} ` : ''}disimpan di antrean dan akan dikirim ulang otomatis.`,
+            'error'
+          );
           return;
         }
         showToast(err.message, 'error');
@@ -638,13 +875,22 @@ export function createCourierView({
     mapOpen = false;
     destroyMap();
     resetMapCache();
+    assist.syncWakeLock(false);
+    tracker.stop();
     if (isContainerVisible()) render();
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+      if (courierAuth.authenticated) void flushPendingCompletions();
+    });
   }
 
   return {
     render,
     isAuthenticated: () => Boolean(courierAuth.loaded && courierAuth.authenticated),
     lockSession,
+    flushPending: () => flushPendingCompletions(),
     recheckAuth: async () => {
       await checkCourierAuth();
     },
@@ -652,10 +898,14 @@ export function createCourierView({
       render();
       if (!courierAuth.loaded || !courierAuth.authenticated) {
         await checkCourierAuth();
+      } else {
+        void flushPendingCompletions();
       }
     },
     onHide: () => {
       destroyMap();
+      assist.syncWakeLock(false);
+      tracker.stop();
     },
   };
 }

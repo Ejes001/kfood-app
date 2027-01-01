@@ -8,10 +8,18 @@ Tanggal rilis yang tidak dapat dipastikan dari sumber repo ditandai **Belum diko
 ## [Unreleased]
 
 ### Added
+- **Posisi Kurir Live di Admin** (ringan, tanpa polling baru): Kurir (opt-in, bisa dimatikan) membagikan lat/lng/akurasi hanya saat tab aktif & ada antrean, dengan `watchPosition` akurasi rendah (hemat baterai), throttle kirim 12 dtk / gerak >=12 m / keep-alive 45 dtk. Server menyimpan **1 baris overwrite** (`courier_live_location`, tanpa riwayat, tanpa data pelanggan), throttle tulis 10 dtk, RBAC ketat (`POST/DELETE` hanya Kurir; Admin hanya baca lewat `/api/sync`). Admin melihat chip status + peta/marker "Fokus ke Kurir" (stale >90 dtk, kedaluwarsa >30 mnt). Migrasi `migrations/0002_courier_live.sql` + auto-create idempoten di `shared/schema.js`.
+- Ketahanan sinyal untuk Kurir (`public/js/offline-queue.js`, `public/sw.js`): aksi "Selesai Diantar" yang gagal karena jaringan masuk antrean lokal (hanya ID/kode/waktu/error, **tanpa data pelanggan**), dikirim ulang otomatis saat sinyal kembali atau lewat tombol "Coba Kirim Ulang", dengan badge status di header antrean & kartu. Service Worker meng-cache **hanya shell statis**; `/api/*` dan header `Authorization` tidak pernah di-cache.
+- Tombol **"Cek Koneksi"** di header yang memanggil `/api/health` (publik) untuk membedakan internet/server terputus vs sesi PIN terkunci.
+- Asistensi navigasi Kurir: tombol **"Lanjut ke #berikutnya"** (arah dari posisi HP ke stop berikutnya + menyorot kartu & getar), tombol **Telepon** (`tel:`), 3 template WA cepat (*Sedang menuju / Sudah tiba / Konfirmasi COD*), serta opsi **Layar Tetap Menyala** (Wake Lock, bisa dimatikan) dan getar saat pesanan baru masuk.
+- Test regresi `test/courier-offline.test.js` (antrean/offline/SW/navigasi) dan `test/courier-live.test.js` + `test/courier-live-api.test.js` (filter hemat kirim, RBAC/throttle/stale/migrasi live).
 - Dokumentasi konteks untuk sesi AI baru: `docs/AI_CONTEXT.md`, `docs/SESSION_HANDOFF_TEMPLATE.md`, dan pembaruan panduan di `README.md`.
 - Dukungan resolusi link tempat (POI) ber-ID (`!1s0x<hi>:0x<lo>` dan parameter `?cid=`) melalui halaman embed publik Google Maps (`cid` + `output=embed`) dengan **verifikasi CID balik yang wajib sama** dan cache 30 menit (`shared/geo.js`).
 - Dukungan host HTTPS resmi `share.google`, `google.co.id`, `www.google.co.id`, dan `maps.google.co.id` pada resolver link Maps.
 - Test regresi pembacaan link Maps untuk kasus POI tanpa `!3d!4d`, prioritas CID di atas viewport `@`, penolakan CID tidak cocok, penolakan `staticmap center`, host baru, dan halaman consent (`test/geo.test.js`).
+
+### Changed
+- `public/js/app.js`: sinkronisasi sukses dan event `online` memicu pengiriman ulang antrean Kurir; pesanan baru di tab Kurir memicu getar; pendaftaran Service Worker shell saat HTTPS/localhost.
 
 ### Changed
 - Timeout total resolusi link Google Maps diubah menjadi 10 detik (sebelumnya 5 detik per respons); klien `api.parseMapsLink` memiliki batas tunggu 20 detik.

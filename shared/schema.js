@@ -130,6 +130,14 @@ export const SCHEMA_STATEMENTS = [
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  // Posisi live Kurir: satu baris yang ditimpa, tanpa riwayat & tanpa data pelanggan.
+  `CREATE TABLE IF NOT EXISTS courier_live_location (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy_m REAL,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 export function buildEnsureMetaStatement(db) {
@@ -226,7 +234,10 @@ export function createInitializer({ db, hashPinFn, isValidPinFn, onLocalPinGener
              WHERE s.id = 1`
           )
           .first();
-        schemaReady = Boolean(store);
+        const liveTable = await db
+          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'courier_live_location'`)
+          .first();
+        schemaReady = Boolean(store && liveTable);
       } catch {
         schemaReady = false;
       }

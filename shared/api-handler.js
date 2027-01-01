@@ -30,6 +30,9 @@ const MAX_ORDER_ITEMS = 30;
 const VALID_PAYMENT = new Set(['LUNAS', 'BELUM_LUNAS']);
 const VALID_DELIVERY = new Set(['BELUM_DIANTAR', 'SELESAI']);
 const PROXY_RATE_DESCRIPTOR = { windowMs: 60 * 1000, maxFails: 30, lockMs: 60 * 1000 };
+const COURIER_LIVE_MIN_INTERVAL_MS = 10 * 1000;
+const COURIER_LIVE_FRESH_MS = 90 * 1000;
+const COURIER_LIVE_MAX_AGE_MS = 30 * 60 * 1000;
 
 class HttpError extends Error {
   constructor(status, message, extra = {}, headers = {}) {
@@ -392,6 +395,14 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
         return session;
       }
 
+      function requireCourier(session) {
+        requireSession(session);
+        if (session.role !== 'courier') {
+          throw new HttpError(403, 'Posisi live hanya dapat dikirim oleh sesi Kurir.');
+        }
+        return session;
+      }
+
       async function nextOrderSeq() {
         const results = await db.batch([
           db.prepare('UPDATE app_meta SET order_seq = order_seq + 1 WHERE id = 1'),
@@ -427,6 +438,25 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
           distance_source: routed.distance_source,
           summary: buildSummary(rows),
           synced_at: new Date().toISOString(),
+        };
+      }
+
+      async function getCourierLivePayload(session) {
+        if (!session || session.role !== 'admin') return null;
+        const row = await qOne(
+          'SELECT lat, lng, accuracy_m, updated_at FROM courier_live_location WHERE id = 1'
+        );
+        if (!row) return null;
+        const updatedMs = Number(row.updated_at);
+        const ageMs = Math.max(0, Date.now() - updatedMs);
+        if (ageMs > COURIER_LIVE_MAX_AGE_MS) return null;
+        return {
+          lat: Number(row.lat),
+          lng: Number(row.lng),
+          accuracy_m: row.accuracy_m === null || row.accuracy_m === undefined ? null : Number(row.accuracy_m),
+          updated_at: new Date(updatedMs).toISOString(),
+          age_ms: ageMs,
+          stale: ageMs > COURIER_LIVE_FRESH_MS,
         };
       }
 
@@ -704,7 +734,9 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
 
       // --- Sinkronisasi ringan berbasis versi (Admin atau Kurir terautentikasi) ---
       if (method === 'GET' && pathname === '/api/sync') {
-        requireSession(await getCurrentSession());
+        const session = requireSession(await getCurrentSession());
+        const courierLive = await getCourierLivePayload(session);
+        const liveField = session.role === 'admin' ? { courier_live: courierLive } : {};
         const meta = await getAppMeta(db);
         const stateVersion = Number(meta.state_version);
         const lastEventId = Number(meta.last_event_id);
@@ -716,6 +748,7 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
         if (!forceRefresh && clientVersion === stateVersion) {
           return sendJson(200, {
             unchanged: true,
+            ...liveField,
             version: stateVersion,
             last_event_id: lastEventId,
             server_time: new Date().toISOString(),
@@ -751,6 +784,7 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
         return sendJson(200, {
           unchanged: false,
           ...payload,
+          ...liveField,
           version: hasMore ? -1 : stateVersion,
           current_version: stateVersion,
           last_event_id: responseLastEventId,
@@ -1054,6 +1088,43 @@ export function createApiHandler({ db, env = {}, deps = {} } = {}) {
 
         schedulePostMutationCleanup();
         return sendJson(200, { order: results?.[0]?.results?.[0] || next });
+      }
+
+      // --- Posisi live Kurir (Kurir only untuk tulis, Admin only untuk baca via /api/sync) ---
+      if (method === 'POST' && pathname === '/api/courier/location') {
+        requireCourier(await getCurrentSession());
+        const body = await readJsonBody(request);
+        const lat = Number(body.lat);
+        const lng = Number(body.lng);
+        if (!isValidCoord(lat, lng)) {
+          throw new HttpError(400, 'Koordinat posisi Kurir tidak valid.');
+        }
+        const accuracyRaw = Number(body.accuracy_m);
+        const accuracyM = Number.isFinite(accuracyRaw) && accuracyRaw >= 0 && accuracyRaw <= 10_000
+          ? Math.round(accuracyRaw)
+          : null;
+        const now = Date.now();
+        const existing = await qOne('SELECT updated_at FROM courier_live_location WHERE id = 1');
+        if (existing && now - Number(existing.updated_at) < COURIER_LIVE_MIN_INTERVAL_MS) {
+          return sendJson(200, { ok: true, throttled: true });
+        }
+        await db
+          .prepare(
+            `INSERT INTO courier_live_location (id, lat, lng, accuracy_m, updated_at)
+             VALUES (1, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               lat = excluded.lat, lng = excluded.lng,
+               accuracy_m = excluded.accuracy_m, updated_at = excluded.updated_at`
+          )
+          .bind(Number(lat.toFixed(6)), Number(lng.toFixed(6)), accuracyM, now)
+          .run();
+        return sendJson(200, { ok: true, updated_at: new Date(now).toISOString() });
+      }
+
+      if (method === 'DELETE' && pathname === '/api/courier/location') {
+        requireCourier(await getCurrentSession());
+        await db.prepare('DELETE FROM courier_live_location WHERE id = 1').run();
+        return sendJson(200, { ok: true });
       }
 
       // --- Geocode Proxy (Admin only) ---

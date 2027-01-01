@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { loadLeaflet } from './map-loader.js';
 import {
   escapeHtml,
+  formatLiveAge,
   formatItemsSummary,
   formatKm,
   formatRupiah,
@@ -47,6 +48,11 @@ export function createAdminView({ container, getState, refreshData, showToast, n
   let orderMarker = null;
   let storeMap = null;
   let storeMarker = null;
+  let courierMapOpen = false;
+  let courierLiveMap = null;
+  let courierLiveLayerGroup = null;
+  let courierLiveMarker = null;
+  let lastCourierLive = null;
   let lastFlashId = null;
 
   function createEmptyItem() {
@@ -135,9 +141,19 @@ export function createAdminView({ container, getState, refreshData, showToast, n
     }
   }
 
+  function destroyCourierLiveMap() {
+    if (courierLiveMap) {
+      try { courierLiveMap.remove(); } catch { /* abaikan */ }
+      courierLiveMap = null;
+      courierLiveLayerGroup = null;
+      courierLiveMarker = null;
+    }
+  }
+
   function destroyMaps() {
     destroyOrderMap();
     destroyStoreMap();
+    destroyCourierLiveMap();
   }
 
   function isContainerVisible() {
@@ -151,6 +167,8 @@ export function createAdminView({ container, getState, refreshData, showToast, n
     orderModalOpen = false;
     editingId = null;
     networkInfo = null;
+    courierMapOpen = false;
+    lastCourierLive = null;
     updateBodyScrollLock();
     destroyMaps();
     if (isContainerVisible()) render({ forceFull: true });
@@ -342,6 +360,158 @@ export function createAdminView({ container, getState, refreshData, showToast, n
     } catch (err) {
       el.outerHTML = `<div class="map-fallback">${escapeHtml(err.message)}</div>`;
     }
+  }
+
+  function liveStatusInfo(live = lastCourierLive) {
+    if (!live || !Number.isFinite(Number(live.lat)) || !Number.isFinite(Number(live.lng))) {
+      return { label: 'Kurir belum berbagi posisi', tone: 'off', hasPoint: false };
+    }
+    const ageMs = live.age_ms !== undefined
+      ? Number(live.age_ms)
+      : Math.max(0, Date.now() - Date.parse(live.updated_at || ''));
+    if (live.stale || ageMs > 90_000) {
+      return { label: `Terakhir terlihat ${formatLiveAge(ageMs)}`, tone: 'stale', hasPoint: true };
+    }
+    return { label: `Live · ${formatLiveAge(ageMs)}`, tone: 'live', hasPoint: true };
+  }
+
+  function renderCourierLiveChipHtml(live = lastCourierLive) {
+    const info = liveStatusInfo(live);
+    return `<span class="courier-live-chip ${info.tone}" id="courier-live-chip" role="status">
+      <span class="courier-live-dot" aria-hidden="true"></span>
+      ${escapeHtml(info.label)}
+    </span>`;
+  }
+
+  function renderCourierLivePanelHtml(live = lastCourierLive) {
+    const info = liveStatusInfo(live);
+    return `
+      <div class="courier-live-panel" id="courier-live-panel">
+        <div class="courier-live-panel-head">
+          <div class="courier-live-panel-title">
+            <strong>Posisi Kurir Live</strong>
+            ${renderCourierLiveChipHtml(live)}
+          </div>
+          <div class="courier-live-panel-actions">
+            ${info.hasPoint
+              ? `<button type="button" class="btn btn-sm btn-outline" data-action="focus-courier">Fokus ke Kurir</button>`
+              : ''}
+            <button type="button" class="btn btn-sm ${courierMapOpen ? 'btn-primary' : 'btn-outline'}"
+              data-action="toggle-courier-map" aria-expanded="${courierMapOpen}">
+              ${courierMapOpen ? 'Tutup Peta Kurir' : 'Lihat Peta Kurir'}
+            </button>
+          </div>
+        </div>
+        ${courierMapOpen
+          ? `<div class="map-shell" id="admin-live-map-shell">
+              <div id="admin-live-map-canvas" class="map-canvas"></div>
+            </div>`
+          : ''}
+      </div>
+    `;
+  }
+
+  async function updateCourierLiveMarker(live = lastCourierLive, { fit = false } = {}) {
+    if (!courierMapOpen || !courierLiveMap || !courierLiveLayerGroup) return;
+    if (courierLiveMarker) {
+      courierLiveLayerGroup.removeLayer(courierLiveMarker);
+      courierLiveMarker = null;
+    }
+    const info = liveStatusInfo(live);
+    if (!info.hasPoint) return;
+
+    try {
+      const L = await loadLeaflet();
+      if (!courierLiveMap || !courierLiveLayerGroup) return;
+      const lat = Number(live.lat);
+      const lng = Number(live.lng);
+      const acc = Number.isFinite(Number(live.accuracy_m)) ? Math.round(Number(live.accuracy_m)) : null;
+      courierLiveMarker = L.circleMarker([lat, lng], {
+        radius: 9,
+        color: '#ffffff',
+        weight: 3,
+        fillColor: info.tone === 'live' ? '#c2410c' : '#71717a',
+        fillOpacity: 1,
+        className: info.tone === 'live' ? 'courier-live-marker' : '',
+      })
+        .bindPopup(
+          `<strong>Posisi Kurir</strong><br>${escapeHtml(info.label)}` +
+          (acc !== null ? `<br>Akurasi ~${acc} m` : '')
+        )
+        .addTo(courierLiveLayerGroup);
+      if (fit) {
+        courierLiveMap.setView([lat, lng], Math.max(courierLiveMap.getZoom(), 14));
+      }
+    } catch {
+      // Peta gagal dimuat; status teks tetap tampil.
+    }
+  }
+
+  async function mountCourierLiveMap() {
+    if (!courierMapOpen || !auth.authenticated) return;
+    const el = container.querySelector('#admin-live-map-canvas');
+    if (!el || courierLiveMap) {
+      await updateCourierLiveMarker(lastCourierLive, { fit: false });
+      return;
+    }
+    try {
+      const L = await loadLeaflet();
+      if (!courierMapOpen || !container.querySelector('#admin-live-map-canvas')) return;
+      destroyCourierLiveMap();
+
+      const state = getState();
+      const store = state.store;
+      const center = Number.isFinite(Number(lastCourierLive?.lat)) && Number.isFinite(Number(lastCourierLive?.lng))
+        ? [Number(lastCourierLive.lat), Number(lastCourierLive.lng)]
+        : [store.lat, store.lng];
+      courierLiveMap = L.map(el).setView(center, 14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        maxZoom: 19,
+      }).addTo(courierLiveMap);
+      courierLiveLayerGroup = L.layerGroup().addTo(courierLiveMap);
+
+      const storeIcon = L.divIcon({
+        className: '',
+        html: `<div class="leaflet-store-pin">${escapeHtml(store.store_name || 'Toko')}</div>`,
+        iconSize: [null, null],
+        iconAnchor: [32, 14],
+      });
+      L.marker([store.lat, store.lng], { icon: storeIcon })
+        .bindPopup(`<strong>${escapeHtml(store.store_name)}</strong>`)
+        .addTo(courierLiveLayerGroup);
+
+      for (const order of (state.active || []).filter((o) => hasCoords(o) && o.route_order !== null)) {
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="leaflet-stop-pin">${escapeHtml(order.route_order)}</div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14],
+        });
+        L.marker([order.lat, order.lng], { icon })
+          .bindPopup(`<strong>#${escapeHtml(order.route_order)} ${escapeHtml(order.customer_name)}</strong>`)
+          .addTo(courierLiveLayerGroup);
+      }
+
+      await updateCourierLiveMarker(lastCourierLive, { fit: false });
+      setTimeout(() => courierLiveMap?.invalidateSize(), 60);
+    } catch (err) {
+      const shell = container.querySelector('#admin-live-map-shell');
+      if (shell) {
+        shell.innerHTML = `<div class="map-fallback">${escapeHtml(err.message || 'Peta tidak dapat dimuat.')}</div>`;
+      }
+    }
+  }
+
+  function setCourierLive(live) {
+    lastCourierLive = live || null;
+    const chipEl = container.querySelector('#courier-live-chip');
+    if (chipEl) {
+      const info = liveStatusInfo();
+      chipEl.className = `courier-live-chip ${info.tone}`;
+      chipEl.innerHTML = `<span class="courier-live-dot" aria-hidden="true"></span>${escapeHtml(info.label)}`;
+    }
+    void updateCourierLiveMarker();
   }
 
   function renderAuthGate() {
@@ -714,17 +884,25 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       }
     }
 
-    destroyMaps();
+    destroyOrderMap();
+    destroyStoreMap();
     updateBodyScrollLock();
+
+    const existingLiveShell = courierMapOpen ? container.querySelector('#admin-live-map-shell') : null;
+    const hadLiveCanvas = Boolean(existingLiveShell?.querySelector('#admin-live-map-canvas'));
+    if (!courierMapOpen) destroyCourierLiveMap();
 
     container.innerHTML = `
       <div class="admin-topbar">
         <h2 class="admin-topbar-title">Panel Admin ${escapeHtml(store?.store_name || 'KAS Food')}</h2>
         <div class="admin-topbar-actions">
+          ${renderCourierLiveChipHtml()}
           <button type="button" class="btn btn-primary" id="btn-open-new-order">+ Tambah Pesanan</button>
           <button type="button" class="btn btn-sm btn-outline" id="admin-logout-btn">Kunci Admin</button>
         </div>
       </div>
+
+      ${renderCourierLivePanelHtml()}
 
       <div class="stats-grid" id="admin-stats-area">
         ${renderStatsHtml(summary)}
@@ -919,6 +1097,14 @@ export function createAdminView({ container, getState, refreshData, showToast, n
 
       ${renderOrderModalHtml()}
     `;
+
+    if (courierMapOpen && hadLiveCanvas && courierLiveMap) {
+      const newShell = container.querySelector('#admin-live-map-shell');
+      if (newShell) newShell.replaceWith(existingLiveShell);
+      void updateCourierLiveMarker(lastCourierLive, { fit: false });
+    } else if (courierMapOpen) {
+      void mountCourierLiveMap();
+    }
 
     if (orderModalOpen && orderPickerOpen) mountOrderPicker();
     if (storePickerOpen && openPanel === 'store') mountStorePicker();
@@ -1537,6 +1723,22 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       return;
     }
 
+    if (event.target.closest('[data-action="toggle-courier-map"]')) {
+      courierMapOpen = !courierMapOpen;
+      if (!courierMapOpen) destroyCourierLiveMap();
+      render({ forceFull: true });
+      return;
+    }
+
+    if (event.target.closest('[data-action="focus-courier"]')) {
+      if (!courierMapOpen) {
+        courierMapOpen = true;
+        render({ forceFull: true });
+      }
+      await updateCourierLiveMarker(lastCourierLive, { fit: true });
+      return;
+    }
+
     if (event.target.closest('#btn-open-new-order')) {
       openNewOrderModal();
       return;
@@ -1561,6 +1763,8 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       auth.authenticated = false;
       authError = '';
       networkInfo = null;
+      courierMapOpen = false;
+      lastCourierLive = null;
       updateBodyScrollLock();
       destroyMaps();
       render({ forceFull: true });
@@ -1837,6 +2041,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
 
   return {
     render,
+    setCourierLive,
     isAuthenticated: () => Boolean(auth.loaded && auth.authenticated),
     lockSession,
     recheckAuth: async () => {

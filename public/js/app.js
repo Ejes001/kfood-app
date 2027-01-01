@@ -1,6 +1,7 @@
 import { createAdminView } from './admin.js';
 import { api, tokenStore } from './api.js';
 import { createCourierView } from './courier.js';
+import { deviceAssist } from './device-assist.js';
 import { createNotifier } from './sound.js';
 
 const viewKurirEl = document.querySelector('#view-kurir');
@@ -9,6 +10,7 @@ const headerStoreNameEl = document.querySelector('#header-store-name');
 const syncIndicatorEl = document.querySelector('#sync-indicator');
 const syncLabelEl = document.querySelector('#sync-label');
 const toastContainerEl = document.querySelector('#toast-container');
+const connectionCheckBtnEl = document.querySelector('#connection-check-btn');
 const soundToggleBtnEl = document.querySelector('#sound-toggle-btn');
 const soundToggleLabelEl = document.querySelector('#sound-toggle-label');
 const soundUnlockBannerEl = document.querySelector('#sound-unlock-banner');
@@ -149,6 +151,7 @@ function clearSensitiveData() {
   state = createEmptyState();
   syncVersion = -1;
   lastEventId = null;
+  adminView?.setCourierLive?.(null);
   if (headerStoreNameEl) headerStoreNameEl.textContent = 'KAS Food';
 }
 
@@ -178,6 +181,7 @@ function processSyncEvents(events) {
       }
       notifier.notifyOrderCreated(order, { role: activeTab });
       if (activeTab === 'kurir') {
+        deviceAssist.vibrate([150, 80, 150]);
         showToast(`Pesanan baru masuk: ${order.order_code} (${order.customer_name})`);
       }
     } else if (ev.type === 'order:updated') {
@@ -258,6 +262,10 @@ async function syncNow({ forceFull = false, flashId = null } = {}) {
 
     const data = await api.sync(params);
     setSyncStatus('connected');
+    void courierView.flushPending();
+    if (data.courier_live !== undefined) {
+      adminView.setCourierLive(data.courier_live);
+    }
 
     if (data.unchanged) {
       return;
@@ -395,8 +403,34 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+connectionCheckBtnEl?.addEventListener('click', async () => {
+  if (connectionCheckBtnEl.disabled) return;
+  connectionCheckBtnEl.disabled = true;
+  const originalLabel = connectionCheckBtnEl.textContent;
+  connectionCheckBtnEl.textContent = 'Memeriksa...';
+  try {
+    await api.health();
+    showToast('Server dapat dijangkau. Koneksi internet aktif.', 'paid');
+    await syncNow({ forceFull: true });
+    if (!courierView.isAuthenticated() && !adminView.isAuthenticated()) {
+      showToast('Server aktif, tetapi sesi terkunci. Masukkan PIN untuk menyambungkan data.');
+    }
+  } catch (err) {
+    if (err.status === 0) {
+      setSyncStatus('offline');
+      showToast('Server tidak dapat dijangkau. Periksa sinyal atau Private DNS lalu coba lagi.', 'error');
+    } else {
+      showToast(err.message || 'Pemeriksaan koneksi gagal.', 'error');
+    }
+  } finally {
+    connectionCheckBtnEl.disabled = false;
+    connectionCheckBtnEl.textContent = originalLabel;
+  }
+});
+
 window.addEventListener('online', () => {
   syncNow({ forceFull: true });
+  void courierView.flushPending();
 });
 
 window.addEventListener('offline', () => {
@@ -415,6 +449,17 @@ window.addEventListener('storage', (event) => {
     });
   }
 });
+
+// Service Worker shell (offline-resilien): hanya cache aset statis, tidak pernah cache API/data pelanggan.
+if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register(new URL('../sw.js', import.meta.url), {
+      scope: new URL('../', import.meta.url).href,
+    }).catch(() => {
+      // Service Worker opsional; aplikasi tetap berjalan normal bila tidak didukung.
+    });
+  });
+}
 
 // Inisialisasi aplikasi (tanpa suara untuk pesanan lama)
 switchTab(activeTab, { updateHash: false });

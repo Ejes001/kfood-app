@@ -199,6 +199,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  health: () => request('/api/health', { auth: false }),
   getClientId: () => tokenStore.getClientId(),
   getOrders: () => request('/api/orders', { role: 'courier' }),
   sync: ({ version, lastEventId, forceRefresh = false } = {}) => {
@@ -256,6 +257,10 @@ export const api = {
     request(`/api/orders/${id}`, { method: 'PATCH', role: 'admin', body: payload }),
   deleteOrder: (id) => request(`/api/orders/${id}`, { method: 'DELETE', role: 'admin' }),
   completeOrder: (id) => request(`/api/orders/${id}/complete`, { method: 'PATCH', role: 'courier' }),
+  updateCourierLocation: (payload) =>
+    request('/api/courier/location', { method: 'POST', role: 'courier', body: payload }),
+  clearCourierLocation: () =>
+    request('/api/courier/location', { method: 'DELETE', role: 'courier' }),
   geocode: (query) =>
     request(`/api/geocode?q=${encodeURIComponent(query)}`, { role: 'admin' }),
   parseMapsLink: (input) =>

@@ -28,6 +28,15 @@ export function formatTimeLocal(isoString) {
   }).format(date);
 }
 
+export function formatLiveAge(ageMs) {
+  const sec = Math.max(0, Math.round(Number(ageMs || 0) / 1000));
+  if (sec < 5) return 'baru saja';
+  if (sec < 60) return `${sec} dtk lalu`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} mnt lalu`;
+  return `${Math.floor(min / 60)} jam lalu`;
+}
+
 export function hasCoords(order) {
   return (
     typeof order?.lat === 'number' &&
@@ -46,19 +55,56 @@ export function buildMapsUrl(order) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 }
 
-export function buildWhatsAppUrl(phone, customerName, orderCode) {
+export function normalizePhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 8) return null;
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('62')) return digits;
+  return `62${digits}`;
+}
 
-  let normalized = digits;
-  if (normalized.startsWith('0')) {
-    normalized = `62${normalized.slice(1)}`;
-  } else if (!normalized.startsWith('62')) {
-    normalized = `62${normalized}`;
+export function buildTelephoneUrl(phone) {
+  const normalized = normalizePhone(phone);
+  return normalized ? `tel:+${normalized}` : null;
+}
+
+export const WA_TEMPLATES = [
+  { id: 'on_the_way', label: 'Sedang menuju' },
+  { id: 'arrived', label: 'Sudah tiba' },
+  { id: 'cod', label: 'Konfirmasi COD' },
+];
+
+export function buildWhatsAppMessage(customerName, orderCode, template = 'on_the_way', order = null) {
+  const name = String(customerName || 'Kak').trim() || 'Kak';
+  const code = String(orderCode || '').trim();
+  const suffix = code ? ` ${code}` : '';
+
+  if (template === 'arrived') {
+    return `Halo ${name}, kurir KAS Food sudah tiba di lokasi untuk pesanan${suffix}.`;
   }
+  if (template === 'cod') {
+    const payNote = order?.payment_status === 'LUNAS'
+      ? 'Pembayaran sudah lunas.'
+      : `Mohon siapkan pembayaran ${formatRupiah(order?.total_amount)} (COD).`;
+    return `Halo ${name}, pesanan${suffix} dari KAS Food sudah sampai. ${payNote} Terima kasih.`;
+  }
+  return `Halo ${name}, pesanan${suffix} dari KAS Food sedang kami antar.`;
+}
 
-  const text = `Halo ${customerName || 'Kak'}, pesanan ${orderCode || ''} dari KAS Food sedang kami antar.`;
+export function buildWhatsAppUrl(phone, customerName, orderCode, template = 'on_the_way', order = null) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) return null;
+  const text = buildWhatsAppMessage(customerName, orderCode, template, order);
   return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
+}
+
+/**
+ * Arah dari posisi HP kurir ke stop berikutnya (origin sengaja dikosongkan
+ * agar Google Maps memakai lokasi terkini kurir, bukan titik stop sebelumnya).
+ */
+export function buildNextStopMapsUrl(nextOrder) {
+  if (!hasCoords(nextOrder)) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${nextOrder.lat},${nextOrder.lng}`)}&travelmode=driving`;
 }
 
 /**
