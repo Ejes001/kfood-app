@@ -260,7 +260,9 @@ async function syncNow({ forceFull = false, flashId = null } = {}) {
       params.version = syncVersion;
     }
 
-    const data = await api.sync(params);
+    // Tab Admin wajib memakai token Admin agar server menyertakan data posisi live Kurir.
+    const syncRole = activeTab === 'admin' && adminView.isAuthenticated() ? 'admin' : 'courier';
+    const data = await api.sync({ ...params, role: syncRole });
     setSyncStatus('connected');
     void courierView.flushPending();
     if (data.courier_live !== undefined) {

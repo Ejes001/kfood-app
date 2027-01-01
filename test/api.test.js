@@ -847,6 +847,18 @@ test('public/js/api.js: token Admin & Kurir disimpan terpisah, fallback & pember
     lastCall = fetchCalls[fetchCalls.length - 1];
     assert.equal(lastCall.config.headers.Authorization, `Bearer ${courierToken}`);
 
+    // Sync tab Admin memakai token Admin agar server menyertakan posisi live Kurir;
+    // sync tab Kurir tetap memakai token Kurir.
+    await api.sync({ role: 'admin', forceRefresh: true });
+    lastCall = fetchCalls[fetchCalls.length - 1];
+    assert.equal(lastCall.url, 'https://kas-food-api.example.workers.dev/api/sync');
+    assert.equal(lastCall.config.headers.Authorization, `Bearer ${adminToken}`);
+    assert.equal(lastCall.config.headers['X-Force-Refresh'], '1');
+
+    await api.sync({ role: 'courier' });
+    lastCall = fetchCalls[fetchCalls.length - 1];
+    assert.equal(lastCall.config.headers.Authorization, `Bearer ${courierToken}`);
+
     // 401 pada token Kurir menghapus token Kurir saja, token Admin tetap ada
     fetchQueue.push({ status: 401, body: { error: 'Sesi tidak valid' } });
     await assert.rejects(() => api.completeOrder(5), /Sesi tidak valid/);

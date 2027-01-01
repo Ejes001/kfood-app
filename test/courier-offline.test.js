@@ -294,3 +294,122 @@ test('alur Kurir: gagal karena sinyal masuk antrean, lalu terkirim ulang saat si
     delete globalThis.requestAnimationFrame;
   }
 });
+
+test('label Posisi Live jujur mengikuti status pelacak, antrean, dan sub-tab', async () => {
+  const state = {
+    store: { store_name: 'KAS Food', store_address: 'Toko', lat: 1.01, lng: 103.38 },
+    active: [
+      {
+        id: 11, order_code: 'KAS-011', customer_name: 'Siti', customer_phone: '081234567891',
+        address: 'Alamat A', items_summary: 'Nasi', payment_status: 'BELUM_LUNAS',
+        total_amount: 55000, lat: 1.0117, lng: 103.3879, route_order: 1,
+        leg_km: 0.4, cumulative_km: 0.4,
+      },
+    ],
+    completed: [],
+    summary: { active_count: 1, active_cod_amount: 55000 },
+    total_route_km: 0.4,
+    total_route_min: 2,
+    distance_source: 'road',
+  };
+
+  const listeners = {};
+  const container = {
+    classList: { contains: () => false },
+    innerHTML: '',
+    addEventListener(type, fn) { listeners[type] = fn; },
+    querySelector: () => null,
+  };
+  const live = {
+    enabled: true,
+    status: 'waiting',
+    isSupported: () => true,
+    isEnabled() { return this.enabled; },
+    getStatus() { return this.status; },
+    sync() {},
+    stop() {},
+    setEnabled(v) { this.enabled = Boolean(v); return this.enabled; },
+    resetSentState() {},
+  };
+  const assist = {
+    isSupported: () => true,
+    isEnabled: () => true,
+    setWakeLockEnabled() {},
+    syncWakeLock() {},
+    vibrate() {},
+  };
+  const queue = createPendingCompleteQueue(makeMemoryStorage());
+
+  globalThis.window = { addEventListener() {} };
+  globalThis.HTMLFormElement = class {};
+  globalThis.HTMLDetailsElement = class {};
+  globalThis.requestAnimationFrame = (fn) => fn();
+  const origAuthStatus = api.getAuthStatus;
+  api.getAuthStatus = async () => ({ authenticated: true, courier_pin_configured: true });
+
+  try {
+    const view = createCourierView({
+      container,
+      getState: () => state,
+      refreshData: async () => {},
+      showToast: () => {},
+      notifier: null,
+      onAuthChange: () => {},
+      queue,
+      assist,
+      liveTracker: live,
+    });
+    await view.recheckAuth();
+
+    assert.match(container.innerHTML, /Posisi Live: Menunggu GPS/);
+
+    live.status = 'active';
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Mengirim/);
+
+    live.status = 'error';
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Gagal Kirim/);
+
+    live.status = 'idle';
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Siaga/);
+
+    live.status = 'denied';
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Izin Ditolak/);
+
+    live.status = 'idle';
+    live.enabled = false;
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Mati/);
+
+    live.enabled = true;
+    live.status = 'active';
+    state.active = [];
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Menunggu Pesanan/);
+
+    state.active = [{
+      id: 11, order_code: 'KAS-011', customer_name: 'Siti', customer_phone: '081234567891',
+      address: 'Alamat A', items_summary: 'Nasi', payment_status: 'BELUM_LUNAS',
+      total_amount: 55000, lat: 1.0117, lng: 103.3879, route_order: 1,
+      leg_km: 0.4, cumulative_km: 0.4,
+    }];
+    view.render();
+    assert.match(container.innerHTML, /Posisi Live: Mengirim/);
+
+    await listeners.click({
+      target: {
+        closest: (sel) => (sel === '[data-subtab]' ? { dataset: { subtab: 'completed' } } : null),
+      },
+    });
+    assert.match(container.innerHTML, /Posisi Live: Menunggu Antrean/);
+  } finally {
+    api.getAuthStatus = origAuthStatus;
+    delete globalThis.window;
+    delete globalThis.HTMLFormElement;
+    delete globalThis.HTMLDetailsElement;
+    delete globalThis.requestAnimationFrame;
+  }
+});

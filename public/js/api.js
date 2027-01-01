@@ -204,14 +204,14 @@ export const api = {
   health: () => request('/api/health', { auth: false }),
   getClientId: () => tokenStore.getClientId(),
   getOrders: () => request('/api/orders', { role: 'courier' }),
-  sync: ({ version, lastEventId, forceRefresh = false } = {}) => {
+  sync: ({ version, lastEventId, forceRefresh = false, role = 'courier' } = {}) => {
     const headers = {};
     if (version !== undefined && version !== null) headers['X-State-Version'] = String(version);
     if (lastEventId !== undefined && lastEventId !== null) {
       headers['X-Last-Event-Id'] = String(lastEventId);
     }
     if (forceRefresh) headers['X-Force-Refresh'] = '1';
-    return request('/api/sync', { role: 'courier', headers });
+    return request('/api/sync', { role: role === 'admin' ? 'admin' : 'courier', headers });
   },
   getAuthStatus: (role = 'admin') => request('/api/auth/status', { role }),
   login: async (pin, role = 'admin') => {

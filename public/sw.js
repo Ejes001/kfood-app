@@ -9,7 +9,7 @@
  * - Precache hanya aset statis lokal (HTML/CSS/JS/font/gambar UI).
  */
 
-const CACHE_NAME = 'kas-food-shell-v2';
+const CACHE_NAME = 'kas-food-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',

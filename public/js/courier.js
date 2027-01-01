@@ -37,8 +37,7 @@ export function createCourierView({
       subTab === 'active' &&
       (getState().active || []).length > 0,
     onStatusChange: () => {
-      const btn = container.querySelector?.('#courier-live-toggle');
-      if (btn) btn.textContent = liveToggleLabel();
+      updateLiveButton();
     },
   });
   let subTab = 'active'; // 'active' | 'completed'
@@ -82,8 +81,26 @@ export function createCourierView({
   }
 
   function liveToggleLabel() {
-    if (tracker.getStatus() === 'denied') return 'Izin Lokasi Ditolak';
-    return `Posisi Live: ${tracker.isEnabled() ? 'Aktif' : 'Mati'}`;
+    const status = tracker.getStatus();
+    if (status === 'denied') return 'Posisi Live: Izin Ditolak';
+    if (!tracker.isEnabled()) return 'Posisi Live: Mati';
+    if (status === 'error') return 'Posisi Live: Gagal Kirim';
+    if (!(getState().active || []).length) return 'Posisi Live: Menunggu Pesanan';
+    if (subTab !== 'active') return 'Posisi Live: Menunggu Antrean';
+    if (status === 'active') return 'Posisi Live: Mengirim';
+    if (status === 'waiting') return 'Posisi Live: Menunggu GPS';
+    return 'Posisi Live: Siaga';
+  }
+
+  function updateLiveButton() {
+    const btn = container.querySelector?.('#courier-live-toggle');
+    if (!btn) return;
+    const denied = tracker.getStatus() === 'denied';
+    const pressed = tracker.isEnabled() && !denied;
+    btn.textContent = liveToggleLabel();
+    if ('disabled' in btn) btn.disabled = denied;
+    btn.setAttribute?.('aria-pressed', String(pressed));
+    btn.classList?.toggle?.('active', pressed);
   }
 
   function isRetryableDeliveryError(err) {
@@ -515,6 +532,7 @@ export function createCourierView({
       : '';
 
     const wakeLockEnabled = assist.isEnabled();
+    tracker.sync();
     const liveEnabled = tracker.isEnabled();
     const liveDenied = tracker.getStatus() === 'denied';
     const sessionBarHtml = `
@@ -526,7 +544,7 @@ export function createCourierView({
                  id="courier-live-toggle" data-action="toggle-live"
                  aria-pressed="${liveEnabled && !liveDenied}"
                  ${liveDenied ? 'disabled' : ''}
-                 title="Bagikan posisi Kurir secara live ke peta Admin saat tab aktif">
+                 title="Bagikan posisi Kurir secara live ke peta Admin saat tab Kurir terbuka dan ada pesanan aktif">
                  ${escapeHtml(liveToggleLabel())}
                </button>`
             : ''}
@@ -543,7 +561,6 @@ export function createCourierView({
     `;
 
     assist.syncWakeLock(shouldKeepScreenAwake());
-    tracker.sync();
 
     const activeHtml = `
       ${sessionBarHtml}
