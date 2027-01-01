@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { loadLeaflet } from './map-loader.js';
+import { loadLeaflet, addOsmTileLayer } from './map-loader.js';
 import {
   escapeHtml,
   formatLiveAge,
@@ -284,10 +284,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       destroyOrderMap();
 
       orderMap = L.map(el).setView([initialLat, initialLng], 15);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap',
-        maxZoom: 19,
-      }).addTo(orderMap);
+      addOsmTileLayer(L, orderMap);
 
       orderMarker = L.marker([initialLat, initialLng], { draggable: true }).addTo(orderMap);
 
@@ -334,10 +331,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
       destroyStoreMap();
 
       storeMap = L.map(el).setView([lat, lng], 15);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap',
-        maxZoom: 19,
-      }).addTo(storeMap);
+      addOsmTileLayer(L, storeMap);
 
       storeMarker = L.marker([lat, lng], { draggable: true }).addTo(storeMap);
       const apply = (newLat, newLng) => {
@@ -465,10 +459,7 @@ export function createAdminView({ container, getState, refreshData, showToast, n
         ? [Number(lastCourierLive.lat), Number(lastCourierLive.lng)]
         : [store.lat, store.lng];
       courierLiveMap = L.map(el).setView(center, 14);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap',
-        maxZoom: 19,
-      }).addTo(courierLiveMap);
+      addOsmTileLayer(L, courierLiveMap);
       courierLiveLayerGroup = L.layerGroup().addTo(courierLiveMap);
 
       const storeIcon = L.divIcon({

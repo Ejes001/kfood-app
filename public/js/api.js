@@ -154,6 +154,8 @@ async function request(path, options = {}) {
     credentials: 'omit', // Tidak memakai cookie; murni Bearer token di header Authorization
     cache: 'no-store',
     ...rest,
+    // Referer hanya dikirim ke tile OSM (via referrerPolicy khusus layer peta), bukan ke API.
+    referrerPolicy: 'no-referrer',
     headers,
   };
 

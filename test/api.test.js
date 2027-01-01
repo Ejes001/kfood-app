@@ -739,10 +739,13 @@ test('Server lokal mengirim header CSP/anti-clickjacking & menyajikan aset self-
   assert.match(csp, /default-src 'self'/);
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /img-src [^;]*https:\/\/tile\.openstreetmap\.org/);
   assert.equal(home.headers.get('x-frame-options'), 'DENY');
   assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
   assert.match(home.raw, /http-equiv="Content-Security-Policy"/);
-  assert.match(home.raw, /name="referrer" content="no-referrer"/);
+  // OSM mewajibkan header Referer pada tile; kebijakan ini hanya mengirim origin (tanpa path/hash).
+  assert.match(home.raw, /name="referrer" content="strict-origin-when-cross-origin"/);
+  assert.equal(home.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
   assert.match(home.raw, /\.\/vendor\/fonts\/fonts\.css/);
   assert.match(home.raw, /\.\/js\/app\.js/);
   assert.doesNotMatch(home.raw, /fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|jsdelivr/);

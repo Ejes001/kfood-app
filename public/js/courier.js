@@ -1,7 +1,7 @@
 import { api, tokenStore } from './api.js';
 import { deviceAssist } from './device-assist.js';
 import { createCourierLiveTracker } from './courier-live.js';
-import { loadLeaflet } from './map-loader.js';
+import { loadLeaflet, addOsmTileLayer } from './map-loader.js';
 import { pendingCompleteQueue } from './offline-queue.js';
 import {
   buildMapsUrl,
@@ -207,10 +207,7 @@ export function createCourierView({
 
       if (!leafletMap) {
         leafletMap = L.map(canvas, { zoomControl: true }).setView([store.lat, store.lng], 13);
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap',
-          maxZoom: 19,
-        }).addTo(leafletMap);
+        addOsmTileLayer(L, leafletMap);
         leafletLayerGroup = L.layerGroup().addTo(leafletMap);
       } else {
         leafletLayerGroup.clearLayers();

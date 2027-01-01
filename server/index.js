@@ -36,7 +36,7 @@ function buildCspHeader() {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    "img-src 'self' data: https://*.tile.openstreetmap.org",
+    "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
     `connect-src 'self' https://*.workers.dev${connectExtra}`,
     "object-src 'none'",
     "base-uri 'self'",
